@@ -142,7 +142,7 @@ All four app services use one Docker image; only the start command differs.
 2. **Push this folder to a Git repo** (GitHub, GitLab or any Git URL) that Dokploy can reach.
 3. In Dokploy: **Create Service → Compose**, type **Docker Compose**. Pick the repo and branch, and set **Compose Path** to `./docker-compose.dokploy.yml`.
 4. **Advanced → Isolated Deployments:** turn it on, so the `postgres` and `redis` names can't clash with other apps on the same server.
-5. **Environment:** paste `.env.dokploy.example` and fill it in (`openssl rand -base64 32` for each secret). Keep a copy of `ENCRYPTION_KEY`: without it, saved mailbox passwords can't be read.
+5. **Environment:** add one line, `PUBLIC_BASE_URL=https://crm.yourdomain.com`. The database password and the app keys are generated on the first deploy and kept in the `secrets` volume. Back them up once: in Dokploy open a terminal on the `worker` container and run `cat /secrets/app.env`. Without `ENCRYPTION_KEY`, saved mailbox passwords can't be read.
 6. **Domains:** add `crm.yourdomain.com` → service `web`, port `3100`, HTTPS on. Add `mcp.yourdomain.com` → service `mcp`, port `3001`, HTTPS on.
 7. **Deploy.** The first build takes a few minutes. `migrate` runs, exits, and then `web`, `mcp` and `worker` start. Check them in the Logs tab.
 8. Open `https://crm.yourdomain.com` straight away and create the admin account. Until an admin exists, anyone who reaches the URL can create one.

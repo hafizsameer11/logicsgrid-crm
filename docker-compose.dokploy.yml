@@ -2,31 +2,46 @@
 # Compose Path to ./docker-compose.dokploy.yml. Add the domains in Dokploy's
 # Domains tab (web -> port 3100, mcp -> port 3001); Dokploy's Traefik handles
 # HTTPS, so there is no Caddy here and no published ports.
-# Variables go in Dokploy's Environment tab; Dokploy writes them to .env
-# next to this file, and every app service reads it via env_file.
+#
+# Secrets: nothing to type. On the first deploy the "secrets" service creates
+# the database password, ENCRYPTION_KEY and UNSUBSCRIBE_SECRET and keeps them
+# in the "secrets" volume. The only variable to set in Dokploy's Environment
+# tab is PUBLIC_BASE_URL (for example https://crm.yourdomain.com).
 
 x-app: &app
   build:
     context: .
     dockerfile: Dockerfile
   image: logicsgrid-crm-app:latest
-  env_file: .env
+  env_file:
+    - path: .env
+      required: false
   environment:
     NODE_ENV: production
-    DATABASE_URL: postgresql://${POSTGRES_USER:-crm}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-logicsgrid_crm}
     REDIS_URL: redis://redis:6379
     MCP_PORT: "3001"
+  volumes:
+    - secrets:/secrets
 
 services:
+  # creates the secrets on the first deploy, then exits
+  secrets:
+    <<: *app
+    restart: "no"
+    command: ["node", "scripts/init-secrets.mjs"]
+
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-crm}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD_FILE: /secrets/pg_password
       POSTGRES_DB: ${POSTGRES_DB:-logicsgrid_crm}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - secrets:/secrets:ro
+    depends_on:
+      secrets: { condition: service_completed_successfully }
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-crm} -d ${POSTGRES_DB:-logicsgrid_crm}"]
       interval: 5s
@@ -48,7 +63,7 @@ services:
   migrate:
     <<: *app
     restart: "no"
-    command: ["pnpm", "--filter", "@crm/core", "db:deploy"]
+    command: ["./scripts/with-secrets.sh", "pnpm", "--filter", "@crm/core", "db:deploy"]
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -56,7 +71,7 @@ services:
   web:
     <<: *app
     restart: unless-stopped
-    command: ["pnpm", "--filter", "@crm/web", "start"]
+    command: ["./scripts/with-secrets.sh", "pnpm", "--filter", "@crm/web", "start"]
     expose: ["3100"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3100/api/health || exit 1"]
@@ -71,7 +86,7 @@ services:
   mcp:
     <<: *app
     restart: unless-stopped
-    command: ["pnpm", "--filter", "@crm/mcp", "start"]
+    command: ["./scripts/with-secrets.sh", "pnpm", "--filter", "@crm/mcp", "start"]
     expose: ["3001"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/health || exit 1"]
@@ -86,7 +101,7 @@ services:
   worker:
     <<: *app
     restart: unless-stopped
-    command: ["pnpm", "--filter", "@crm/worker", "start"]
+    command: ["./scripts/with-secrets.sh", "pnpm", "--filter", "@crm/worker", "start"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -94,3 +109,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  secrets:
