@@ -83,6 +83,7 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
   const [rejectComment, setRejectComment] = useState("");
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
+  const [testPrefix, setTestPrefix] = useState(true);
   const [pickId, setPickId] = useState<string | null>(draft?.id ?? null);
   const [diff, setDiff] = useState<{ templateName: string; templateVersion: number; subject: DiffPart[]; body: DiffPart[] } | null>(null);
 
@@ -316,11 +317,16 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
           {reviewing ? <Button variant="outline" onClick={() => setRejectOpen(true)}>Reject…</Button> : null}
 
           {draft?.id ? (
-            <Button variant="ghost" loading={busy === "test"} disabled={!mailboxId} title={mailboxId ? `Sends to ${me.email}` : "Add a mailbox first"} onClick={() => act("test", async () => {
-              const id = await save();
-              await api(`/emails/${id}/test`, { method: "POST" });
-              setNotice(`Test sent to ${me.email}.`);
-            })}>Send test to me</Button>
+            <span className="inline-flex items-center gap-1">
+              <Button variant="ghost" loading={busy === "test"} disabled={!mailboxId} title={mailboxId ? `Sends to ${me.email}` : "Add a mailbox first"} onClick={() => act("test", async () => {
+                const id = await save();
+                await api(`/emails/${id}/test`, { body: { prefix: testPrefix } });
+                setNotice(`Test sent to ${me.email}${testPrefix ? "" : " with the real subject"}.`);
+              })}>Send test to me</Button>
+              <label className="flex items-center gap-1 text-[12px] text-zinc-500" title="Adds the test prefix from Settings to the subject">
+                <input type="checkbox" checked={testPrefix} onChange={(e) => setTestPrefix(e.target.checked)} /> mark as test
+              </label>
+            </span>
           ) : null}
           {editable ? (
             <Button variant="ghost" onClick={() => act("tpl", async () => {

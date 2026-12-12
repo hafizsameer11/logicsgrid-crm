@@ -33,6 +33,7 @@ enum EmailStatus {
   unverified
   valid
   risky
+  invalid
   bounced
 }
 
@@ -111,14 +112,63 @@ model ApiKey {
   lastUsedAt  DateTime?
   revokedAt   DateTime?
   createdAt   DateTime  @default(now())
+  /// set when the key was created by an OAuth sign-in (e.g. Claude's connector)
+  oauthClientId String?
+
+  oauthTokens OAuthToken[]
 
   @@map("api_keys")
+}
+
+/// A client registered through OAuth dynamic client registration (e.g. Claude).
+model OAuthClient {
+  id           String   @id @default(cuid())
+  clientId     String   @unique @map("client_id")
+  secretHash   String?  @map("secret_hash")
+  name         String
+  redirectUris String[] @map("redirect_uris")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@map("oauth_clients")
+}
+
+/// One-time authorization code, valid for a few minutes.
+model OAuthCode {
+  id            String   @id @default(cuid())
+  codeHash      String   @unique @map("code_hash")
+  clientId      String   @map("client_id")
+  userId        String   @map("user_id")
+  redirectUri   String   @map("redirect_uri")
+  codeChallenge String   @map("code_challenge")
+  scope         String?
+  expiresAt     DateTime @map("expires_at")
+  usedAt        DateTime? @map("used_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@map("oauth_codes")
+}
+
+/// Access and refresh tokens. Each belongs to an API key, so revoking the key in Settings revokes them.
+model OAuthToken {
+  id               String    @id @default(cuid())
+  apiKeyId         String    @map("api_key_id")
+  apiKey           ApiKey    @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
+  accessHash       String    @unique @map("access_hash")
+  refreshHash      String    @unique @map("refresh_hash")
+  accessExpiresAt  DateTime  @map("access_expires_at")
+  refreshExpiresAt DateTime  @map("refresh_expires_at")
+  revokedAt        DateTime? @map("revoked_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  @@index([apiKeyId])
+  @@map("oauth_tokens")
 }
 
 model Company {
   id        String    @id @default(cuid())
   name      String
-  domain    String    @unique
+  /// null for leads imported without a website
+  domain    String?   @unique
   segment   String?
   country   String?
   city      String?
@@ -128,6 +178,19 @@ model Company {
   source    String?
   website   String?
   tags      String[]  @default([])
+  sharedEmail       String?   @map("shared_email")
+  phone             String?
+  linkedinUrl       String?   @map("linkedin_url")
+  teamSize          Int?      @map("team_size")
+  /// wordpress | webflow | shopify | wix | squarespace | custom | other
+  platform          String?
+  /// unknown | likely | in_house | says_no
+  outsourcingSignal String    @default("unknown") @map("outsourcing_signal")
+  isCompetitor      Boolean   @default(false) @map("is_competitor")
+  /// not_started | in_progress | done
+  researchStatus    String    @default("not_started") @map("research_status")
+  researchedAt      DateTime? @map("researched_at")
+  customFields      Json      @default("{}") @map("custom_fields")
   deletedAt DateTime? @map("deleted_at")
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
@@ -151,6 +214,14 @@ model Contact {
   title          String?
   email          String?     @unique
   emailStatus    EmailStatus @default(unverified) @map("email_status")
+  /// apollo | website | guessed | linkedin | referral | other
+  emailSource    String?     @map("email_source")
+  emailCheckedAt DateTime?   @map("email_checked_at")
+  /// raw result from the verification service, e.g. "ok" or "catch_all"
+  emailCheckNote String?     @map("email_check_note")
+  isDecisionMaker Boolean    @default(false) @map("is_decision_maker")
+  isPrimary      Boolean     @default(false) @map("is_primary")
+  phone          String?
   linkedinUrl    String?     @map("linkedin_url")
   linkedinStatus String?     @map("linkedin_status")
   city           String?

@@ -1,7 +1,11 @@
 import { z } from "zod";
 
 export const STAGES = ["new", "researched", "contacted", "replied", "meeting", "proposal", "won", "lost"] as const;
-export const EMAIL_STATUSES = ["unverified", "valid", "risky", "bounced"] as const;
+export const EMAIL_STATUSES = ["unverified", "valid", "risky", "invalid", "bounced"] as const;
+export const PLATFORMS = ["wordpress", "webflow", "shopify", "wix", "squarespace", "framer", "custom", "other"] as const;
+export const OUTSOURCING_SIGNALS = ["unknown", "likely", "in_house", "says_no"] as const;
+export const RESEARCH_STATUSES = ["not_started", "in_progress", "done"] as const;
+export const EMAIL_SOURCES = ["apollo", "website", "guessed", "linkedin", "referral", "other"] as const;
 
 const optStr = z
   .string()
@@ -26,9 +30,31 @@ export const domainSchema = z
   .transform(normalizeDomain)
   .refine((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d), "Not a valid domain");
 
+const optDomain = z
+  .string()
+  .trim()
+  .transform((s) => (s === "" ? null : s))
+  .nullish()
+  .pipe(domainSchema.nullish());
+
+const optEmail = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .email("Not a valid email")
+  .nullish()
+  .or(z.literal("").transform(() => null));
+
+/** A flat object of extra fields; values are kept as given (strings, numbers, booleans). */
+const customFields = z
+  .record(z.union([z.string(), z.number(), z.boolean(), z.null()]))
+  .refine((o) => Object.keys(o).length <= 50, "At most 50 custom fields")
+  .refine((o) => JSON.stringify(o).length <= 20000, "Custom fields are too large");
+
 export const companyInput = z.object({
   name: z.string().trim().min(1, "Name is required").max(200),
-  domain: domainSchema,
+  /** optional: leads without a website are allowed */
+  domain: optDomain,
   segment: optStr,
   country: optStr,
   city: optStr,
@@ -38,6 +64,16 @@ export const companyInput = z.object({
   source: optStr,
   website: optStr,
   tags: z.array(z.string().trim().min(1)).optional(),
+  sharedEmail: optEmail,
+  phone: optStr,
+  linkedinUrl: optStr,
+  teamSize: z.coerce.number().int().min(0).max(1_000_000).nullish(),
+  platform: z.enum(PLATFORMS).nullish().or(z.literal("").transform(() => null)),
+  outsourcingSignal: z.enum(OUTSOURCING_SIGNALS).optional(),
+  isCompetitor: z.boolean().optional(),
+  researchStatus: z.enum(RESEARCH_STATUSES).optional(),
+  researchedAt: z.coerce.date().nullish(),
+  customFields: customFields.optional(),
 });
 export const companyUpdate = companyInput.partial();
 
@@ -46,14 +82,12 @@ export const contactInput = z.object({
   firstName: optStr,
   lastName: optStr,
   title: optStr,
-  email: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .email("Not a valid email")
-    .nullish()
-    .or(z.literal("").transform(() => null)),
+  email: optEmail,
   emailStatus: z.enum(EMAIL_STATUSES).optional(),
+  emailSource: z.enum(EMAIL_SOURCES).nullish().or(z.literal("").transform(() => null)),
+  isDecisionMaker: z.boolean().optional(),
+  isPrimary: z.boolean().optional(),
+  phone: optStr,
   linkedinUrl: optStr,
   linkedinStatus: optStr,
   city: optStr,
@@ -102,6 +136,11 @@ export const leadSearch = z.object({
   minFit: z.coerce.number().int().optional(),
   emailStatus: z.enum(EMAIL_STATUSES).optional(),
   tag: z.string().optional(),
+  researchStatus: z.enum(RESEARCH_STATUSES).optional(),
+  outsourcingSignal: z.enum(OUTSOURCING_SIGNALS).optional(),
+  platform: z.string().optional(),
+  /** "exclude" hides competitors, "only" shows just them; default shows all */
+  competitors: z.enum(["include", "exclude", "only"]).optional(),
   limit: z.coerce.number().int().min(1).max(500).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
@@ -126,6 +165,17 @@ export const importRow = z.object({
   email: z.string().trim().optional(),
   linkedinUrl: z.string().trim().optional(),
   customLine: z.string().trim().optional(),
+  phone: z.string().trim().optional(),
+  emailSource: z.string().trim().optional(),
+  decisionMaker: z.union([z.string(), z.boolean()]).optional(),
+  // company extras
+  companyPhone: z.string().trim().optional(),
+  sharedEmail: z.string().trim().optional(),
+  companyLinkedinUrl: z.string().trim().optional(),
+  teamSize: z.union([z.string(), z.number()]).optional(),
+  platform: z.string().trim().optional(),
+  outsourcingSignal: z.string().trim().optional(),
+  competitor: z.union([z.string(), z.boolean()]).optional(),
 });
 export type ImportRow = z.infer<typeof importRow>;
 

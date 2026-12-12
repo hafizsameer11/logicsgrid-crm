@@ -12,7 +12,14 @@ const TARGETS = [
   { key: "segment", label: "Segment", guess: ["segment", "category", "type", "industry", "niche"] },
   { key: "country", label: "Country", guess: ["country", "region"] },
   { key: "city", label: "City", guess: ["city", "location", "town"] },
-  { key: "size", label: "Size", guess: ["size", "employees", "team size", "headcount"] },
+  { key: "size", label: "Size band", guess: ["size", "size band", "employee range"] },
+  { key: "teamSize", label: "Team size (number)", guess: ["team size", "employees", "headcount", "number of employees", "# employees"] },
+  { key: "companyPhone", label: "Company phone", guess: ["company phone", "phone number", "office phone", "main phone"] },
+  { key: "sharedEmail", label: "Shared inbox", guess: ["shared inbox", "general email", "info email", "company email", "generic email"] },
+  { key: "companyLinkedinUrl", label: "Company LinkedIn URL", guess: ["company linkedin", "company linkedin url", "linkedin company"] },
+  { key: "platform", label: "Site platform", guess: ["platform", "cms", "site platform", "built with"] },
+  { key: "outsourcingSignal", label: "Outsourcing signal", guess: ["outsourcing", "outsourcing signal", "outsources"] },
+  { key: "competitor", label: "Competitor (yes/no)", guess: ["competitor", "is competitor"] },
   { key: "fitScore", label: "Fit score", guess: ["fit", "fit score", "score"] },
   { key: "tags", label: "Tags", guess: ["tags", "labels"] },
   { key: "fullName", label: "Contact full name", guess: ["name", "full name", "founder", "founder name", "contact", "contact name", "owner"] },
@@ -20,7 +27,10 @@ const TARGETS = [
   { key: "lastName", label: "Contact last name", guess: ["last name", "lastname", "surname", "last"] },
   { key: "title", label: "Contact title", guess: ["title", "job title", "role", "position"] },
   { key: "email", label: "Contact email", guess: ["email", "email address", "founder email", "contact email", "e-mail"] },
-  { key: "linkedinUrl", label: "LinkedIn URL", guess: ["linkedin", "linkedin url", "linkedin profile"] },
+  { key: "linkedinUrl", label: "Contact LinkedIn URL", guess: ["linkedin", "linkedin url", "linkedin profile", "person linkedin url"] },
+  { key: "phone", label: "Contact phone", guess: ["phone", "mobile", "direct phone", "contact phone"] },
+  { key: "emailSource", label: "Email source", guess: ["email source", "source of email"] },
+  { key: "decisionMaker", label: "Decision-maker (yes/no)", guess: ["decision maker", "decision-maker", "dm"] },
   { key: "customLine", label: "Custom line", guess: ["custom line", "personalisation", "personalization", "icebreaker", "first line"] },
 ] as const;
 
@@ -65,7 +75,8 @@ export function Importer() {
     () => rows.map((r) => Object.fromEntries(Object.entries(map).filter(([, h]) => h).map(([k, h]) => [k, (r[h] ?? "").trim()]))),
     [rows, map],
   );
-  const canImport = rows.length > 0 && (map.domain || map.website || map.email);
+  // a company name alone is enough: leads without a website are fine
+  const canImport = rows.length > 0 && (map.companyName || map.domain || map.website || map.email);
 
   async function run() {
     setBusy(true);
@@ -113,7 +124,7 @@ export function Importer() {
             ))}
             <Field label="Source label"><Input value={source} onChange={(e) => setSource(e.target.value)} /></Field>
           </div>
-          {!canImport ? <p className="px-4 pb-4 text-sm text-amber-700">Map a Domain, Website or Contact email column so companies can be deduped.</p> : null}
+          {!canImport ? <p className="px-4 pb-4 text-sm text-amber-700">Map at least a Company name, Domain, Website or Contact email column.</p> : null}
         </Card>
       ) : null}
 
@@ -140,7 +151,7 @@ export function Importer() {
           <h3 className="mb-2 font-semibold">Import finished</h3>
           <ul className="space-y-1">
             <li>{result.companiesCreated} new companies (each added to the pipeline as New)</li>
-            <li>{result.companiesMatched} rows matched an existing company by domain</li>
+            <li>{result.companiesMatched} rows matched an existing company (by domain, or by name when there was no website)</li>
             <li>{result.contactsCreated} new contacts, {result.contactsSkipped} skipped as duplicate emails</li>
             <li className={result.errors.length ? "text-red-600" : ""}>{result.errors.length} rows with errors</li>
           </ul>

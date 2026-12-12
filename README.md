@@ -8,7 +8,7 @@ A self-hosted outreach CRM for selling white-label web and AI work to agencies. 
 
 ```
 apps/web       Next.js 15 app: UI + REST API (/api/v1) + OpenAPI (/api/v1/openapi.json)
-apps/mcp       MCP server (Streamable HTTP, API-key bearer auth) on :3001/mcp
+apps/mcp       MCP server (Streamable HTTP; OAuth sign-in or API-key bearer) on :3001/mcp
 apps/worker    BullMQ worker (phase 1: housekeeping only)
 packages/core  Prisma schema, services, validation, email rendering, business rules
 ```
@@ -98,17 +98,23 @@ What gets sent: `multipart/alternative` (HTML plus generated plain text, UTF-8),
 
 ## Connect Claude (MCP)
 
-1. In **Settings → API keys**, create a key with scopes `read` and `write`. Copy it, because it's shown once.
-2. The MCP endpoint is `https://<MCP_DOMAIN>/mcp`, or `http://localhost:3001/mcp` locally. Pass the key as `Authorization: Bearer <key>`.
+The MCP endpoint is `https://<MCP_DOMAIN>/mcp`, or `http://localhost:3001/mcp` locally. Keys in the URL (`?key=`) are refused, because URLs end up in logs.
 
-**Claude Code:**
+**claude.ai / Claude Desktop (sign-in):** go to Settings → Connectors → Add custom connector, enter `https://<MCP_DOMAIN>/mcp` and leave the OAuth fields empty. Claude registers itself, opens the CRM's sign-in page, and you click **Allow** as an admin. That creates a Claude key named "Claude (signed in)" in **Settings → API keys**; revoke it there to disconnect. Access tokens last an hour and refresh on their own. The server must be public with HTTPS, because claude.ai connects from Anthropic's servers.
+
+**Claude Code (API key):** in **Settings → API keys**, create a key with scopes `read` and `write` (it's shown once), then:
 ```bash
-claude mcp add --transport http logicsgrid-crm http://localhost:3001/mcp --header "Authorization: Bearer lgc_xxx.yyy"
+claude mcp add --transport http logicsgrid-crm https://<MCP_DOMAIN>/mcp --header "Authorization: Bearer lgc_xxx.yyy"
 ```
 
-**Claude Desktop / claude.ai:** go to Settings → Connectors → Add custom connector and enter the server URL. claude.ai connects from Anthropic's servers, so the server must be public (deployed with HTTPS). If the connector form has no header field, use `https://<MCP_DOMAIN>/mcp?key=<key>`. Prefer the header where you can, because URLs end up in logs.
+Tools: `search_leads`, `get_company`, `get_contact`, `create_lead`, `update_lead`, `add_contact` (another person at an existing company), `bulk_import`, `verify_email`, `add_note`, `create_task`, `move_deal_stage`, `get_stats`, `list_templates`, `draft_email` (creates a draft and submits it for approval; can reply in a thread and suggest a send time), `get_draft`, `update_draft` (fix the subject or body of a draft, including one waiting for approval; it is resubmitted), `get_approval_status`, `delete_records` (creates an approval request only), `send_email` and `enroll_in_sequence` (both create approval requests only), `preview_send_time`, `get_schedule`, `list_sequences`, `list_inbox`, `get_thread`, `classify_reply`.
 
-Tools: `search_leads`, `get_company`, `get_contact`, `create_lead`, `update_lead`, `bulk_import`, `add_note`, `create_task`, `move_deal_stage`, `get_stats`, `list_templates`, `draft_email` (creates a draft and submits it for approval; can reply in a thread and suggest a send time), `get_approval_status`, `delete_records` (creates an approval request only), `send_email` and `enroll_in_sequence` (both create approval requests only), `preview_send_time`, `get_schedule`, `list_sequences`, `list_inbox`, `get_thread`, `classify_reply`.
+## Sending safety
+
+- **Verification before approval.** Add a MillionVerifier or ZeroBounce key in **Settings → Email verification**. When an admin approves an email, the address is checked if it hasn't been in the last 60 days (configurable). Invalid addresses are refused; catch-all and unknown results are allowed unless you turn that off. With no service set up, only addresses marked valid can be approved.
+- **Bounces stop everything.** A hard bounce at send time, a bounce message in the inbox, a reply tagged as a bounce, or a contact marked bounced or invalid: the contact's sequences stop and every unsent email to them is cancelled.
+- **One running sequence per company.** Enrolling a second person at a company that already has someone in an active or paused sequence is skipped with the reason.
+- **Send now (internal tests).** In the schedule picker, "Send now" ignores business hours, the daily cap and spacing. The mailbox must still be active and not paused.
 
 Example prompt: *"Find UK design agencies with fit 70+ still in New, research each one, add a note, and draft a first email from the 'First touch' template."* Then review the drafts in **Approvals**.
 

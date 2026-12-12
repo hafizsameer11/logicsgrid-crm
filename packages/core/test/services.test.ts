@@ -57,16 +57,21 @@ describe("leads", () => {
       { companyName: "A dup contact", domain: "a.example", email: "ann@a.example" },
       { companyName: "Gmail only", email: "someone@gmail.com" },
       { companyName: "B", email: "cat@b.example" },
+      { email: "nobody@gmail.com" },
     ]);
-    expect(res.companiesCreated).toBe(2);
-    expect(res.contactsCreated).toBe(3);
+    // "Gmail only" has no website: it's kept, matched by name
+    expect(res.companiesCreated).toBe(3);
+    expect(res.contactsCreated).toBe(4);
     expect(res.contactsSkipped).toBe(1);
     expect(res.errors).toHaveLength(1);
+    expect(res.errors[0]!.row).toBe(6);
+    const noSite = await prisma.company.findFirst({ where: { name: "Gmail only" } });
+    expect(noSite?.domain).toBeNull();
     const a = await prisma.company.findUnique({ where: { domain: "a.example" }, include: { contacts: true } });
     expect(a?.fitScore).toBe(80);
     expect(a?.contacts.find((c) => c.email === "ann@a.example")?.firstName).toBe("Ann");
     const logs = await prisma.activityLog.count({ where: { actor: "claude", action: "import" } });
-    expect(logs).toBe(5);
+    expect(logs).toBe(7);
   });
 
   it("filters by stage and fit", async () => {

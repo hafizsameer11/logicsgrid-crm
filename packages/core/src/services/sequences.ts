@@ -172,13 +172,40 @@ export async function enrollNow(actor: Actor, data: z.infer<typeof enrollInput>)
   const skipped: { contactId: string; reason: string }[] = [];
   let enrolled = 0;
   await prisma.$transaction(async (tx) => {
+    // one company, one running sequence: serialise enrollments so two approvals can't both get in
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('enroll'))`;
+    const companyIds = [...new Set(contacts.map((c) => c.companyId).filter((x): x is string => !!x))];
+    const busyCompanies = new Map<string, string>(); // company id -> why
+    if (companyIds.length) {
+      const running = await tx.enrollment.findMany({
+        where: { status: { in: ["active", "paused"] }, contact: { companyId: { in: companyIds } } },
+        select: { contact: { select: { companyId: true, firstName: true, lastName: true, email: true } }, sequence: { select: { name: true } } },
+      });
+      for (const r of running) {
+        const who = [r.contact.firstName, r.contact.lastName].filter(Boolean).join(" ") || r.contact.email || "a colleague";
+        busyCompanies.set(r.contact.companyId!, `company already in a sequence (${who}, "${r.sequence.name}")`);
+      }
+    }
     for (const id of data.contactIds) {
       const c = contacts.find((x) => x.id === id);
-      const reason = !c || c.deletedAt ? "not found" : !c.email ? "no email" : c.unsubscribed ? "unsubscribed" : c.emailStatus === "bounced" ? "bounced" : existing.some((e) => e.contactId === id) ? "already enrolled" : null;
+      const reason = !c || c.deletedAt
+        ? "not found"
+        : !c.email
+          ? "no email"
+          : c.unsubscribed
+            ? "unsubscribed"
+            : c.emailStatus === "bounced" || c.emailStatus === "invalid"
+              ? c.emailStatus
+              : existing.some((e) => e.contactId === id)
+                ? "already enrolled"
+                : c.companyId && busyCompanies.has(c.companyId)
+                  ? busyCompanies.get(c.companyId)!
+                  : null;
       if (reason) {
         skipped.push({ contactId: id, reason });
         continue;
       }
+      if (c!.companyId) busyCompanies.set(c!.companyId, "company already in a sequence (another contact in this batch)");
       await tx.enrollment.create({
         data: { contactId: id, sequenceId: data.sequenceId, mailboxId, currentStep: 1, status: "active", nextSendAt: startAt, enrolledBy: actor.name },
       });
@@ -196,6 +223,9 @@ export async function setEnrollmentStatus(actor: Actor, id: string, status: "act
   return prisma.$transaction(async (tx) => {
     if (status === "stopped") await stopEnrollmentTx(tx, id, "stopped", `Stopped by ${actor.name}`);
     else {
+      if (status === "active" && e.status !== "paused" && e.status !== "active") {
+        throw new AppError("rule_violation", `This enrollment is ${e.status}; it can't be restarted`);
+      }
       const resumeAt = status === "active" && e.nextSendAt && e.nextSendAt < new Date() ? new Date() : e.nextSendAt;
       await tx.enrollment.update({ where: { id }, data: { status, nextSendAt: resumeAt } });
     }

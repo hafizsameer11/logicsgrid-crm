@@ -74,7 +74,11 @@ function inlineStyle(html: string) {
     .replace(/<ul>/g, '<ul style="margin:0 0 12px 0;padding-left:20px;">')
     .replace(/<ol>/g, '<ol style="margin:0 0 12px 0;padding-left:20px;">')
     .replace(/<h2>/g, '<h2 style="font-size:16px;font-weight:600;margin:0 0 8px 0;">')
-    .replace(/<a /g, '<a style="color:#1a56db;" ');
+    .replace(/<a\b([^>]*)>/gi, (tag, attrs: string) => {
+      // links styled by the author (buttons) keep their own look; only plain links get the default colour
+      if (/\sstyle\s*=/i.test(attrs)) return tag;
+      return `<a style="color:#1a56db;"${attrs}>`;
+    });
 }
 
 export function renderEmail(input: RenderInput): Rendered {

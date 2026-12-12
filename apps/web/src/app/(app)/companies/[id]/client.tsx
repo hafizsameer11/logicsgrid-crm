@@ -5,19 +5,15 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { Button, Card, CardHeader, Dialog, Empty, ErrorText, Field, Input, Select } from "@/components/ui";
 import { STAGE_LABEL } from "@/components/shared";
 import { api, errMsg, fmtDate } from "@/lib/client";
-import { CompanyFields, companyPayload } from "../new-company";
+import { CompanyFields, companyForm, companyPayload } from "../new-company";
+import { EMAIL_SOURCE_LABEL } from "@/lib/format";
 
 type Company = Record<string, unknown> & { id: string; name: string; tags: string[] };
 
 export function CompanyActions({ company, isAdmin }: { company: Company; isAdmin: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<Record<string, string>>(() => {
-    const f: Record<string, string> = {};
-    for (const k of ["name", "domain", "segment", "country", "city", "size", "fitScore", "source"]) f[k] = company[k] == null ? "" : String(company[k]);
-    f.tags = company.tags.join(", ");
-    return f;
-  });
+  const [form, setForm] = useState<Record<string, string>>(() => companyForm(company));
   const [error, setError] = useState("");
   return (
     <>
@@ -70,9 +66,20 @@ export function ContactFields({ form, set }: { form: Record<string, string>; set
       <Field label="Email"><Input type="email" value={form.email ?? ""} onChange={(e) => set("email", e.target.value)} /></Field>
       <Field label="Email status">
         <Select className="w-full" value={form.emailStatus ?? "unverified"} onChange={(e) => set("emailStatus", e.target.value)}>
-          {["unverified", "valid", "risky", "bounced"].map((s) => <option key={s}>{s}</option>)}
+          {["unverified", "valid", "risky", "invalid", "bounced"].map((s) => <option key={s}>{s}</option>)}
         </Select>
       </Field>
+      <Field label="Where the email came from">
+        <Select className="w-full" value={form.emailSource ?? ""} onChange={(e) => set("emailSource", e.target.value)}>
+          <option value="">Not recorded</option>
+          {Object.entries(EMAIL_SOURCE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </Select>
+      </Field>
+      <Field label="Phone"><Input value={form.phone ?? ""} onChange={(e) => set("phone", e.target.value)} /></Field>
+      <div className="col-span-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+        <label className="flex items-center gap-2"><input type="checkbox" checked={form.isDecisionMaker === "true"} onChange={(e) => set("isDecisionMaker", String(e.target.checked))} /> Decision-maker</label>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={form.isPrimary === "true"} onChange={(e) => set("isPrimary", String(e.target.checked))} /> Primary contact for the company</label>
+      </div>
       <Field label="City"><Input value={form.city ?? ""} onChange={(e) => set("city", e.target.value)} /></Field>
       <Field label="LinkedIn URL"><Input value={form.linkedinUrl ?? ""} onChange={(e) => set("linkedinUrl", e.target.value)} /></Field>
       <Field label="LinkedIn status">
@@ -87,6 +94,15 @@ export function ContactFields({ form, set }: { form: Record<string, string>; set
       <Field label="Custom line ({{custom_line}})" className="col-span-2"><Input value={form.customLine ?? ""} onChange={(e) => set("customLine", e.target.value)} placeholder="Loved your rebrand for Acme…" /></Field>
     </div>
   );
+}
+
+/** Turn the string form into the API body (checkboxes to booleans, empty selects to null). */
+export function contactPayload(form: Record<string, string>) {
+  const out: Record<string, unknown> = { ...form };
+  for (const k of ["isDecisionMaker", "isPrimary"]) if (k in form) out[k] = form[k] === "true";
+  if ("emailSource" in form) out.emailSource = form.emailSource || null;
+  if ("emailStatus" in form && !form.emailStatus) delete out.emailStatus;
+  return out;
 }
 
 export function AddContactButton({ companyId }: { companyId: string }) {
@@ -104,7 +120,7 @@ export function AddContactButton({ companyId }: { companyId: string }) {
             e.preventDefault();
             setError("");
             try {
-              await api("/contacts", { body: { ...form, companyId } });
+              await api("/contacts", { body: { ...contactPayload(form), companyId } });
               setOpen(false);
               setForm({});
               router.refresh();

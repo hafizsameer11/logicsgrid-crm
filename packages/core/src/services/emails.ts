@@ -13,6 +13,7 @@ import { mailboxCredentials } from "./mailboxes";
 import { lockMailbox, planSend, type ScheduleInput } from "./scheduling";
 import { hhmm } from "../email/timezone";
 import { templateVersion } from "./templates";
+import { ensureSendable } from "./verify";
 
 const EDITABLE: DraftStatus[] = ["draft", "rejected"];
 
@@ -190,20 +191,29 @@ export async function updateDraft(actor: Actor, id: string, input: unknown) {
   requireScope(actor, "write");
   const data = draftUpdate.parse(input);
   const d = await loadDraft(id);
-  const adminEditingQueue = actor.role === "admin" && actor.type === "user" && d.status === "pending_approval";
-  if (!EDITABLE.includes(d.status) && !adminEditingQueue) {
+  const isAdmin = actor.role === "admin" && actor.type === "user";
+  const adminEditingQueue = isAdmin && d.status === "pending_approval";
+  // the author may pull their own email back out of the queue to fix it; it then needs submitting again
+  const authorWithdrawing = !isAdmin && isAuthor(actor, d) && d.status === "pending_approval";
+  if (!EDITABLE.includes(d.status) && !adminEditingQueue && !authorWithdrawing) {
     throw new AppError("rule_violation", `This email is ${d.status.replace("_", " ")} and can't be edited`);
   }
-  if (!isAuthor(actor, d) && !(actor.role === "admin" && actor.type === "user")) {
+  if (!isAuthor(actor, d) && !isAdmin) {
     throw new AppError("forbidden", "You can only edit your own drafts");
   }
   return prisma.$transaction(async (tx) => {
+    if (authorWithdrawing) {
+      await tx.approval.updateMany({
+        where: { action: "send_email", status: "pending", payload: { path: ["draftId"], equals: id } },
+        data: { status: "rejected", comment: `Withdrawn by ${actor.name} to edit`, decidedAt: new Date() },
+      });
+    }
     const after = await tx.emailDraft.update({
       where: { id },
       data: {
         ...data,
-        // editing a rejected email returns it to draft
-        status: d.status === "rejected" ? "draft" : d.status,
+        // editing a rejected email returns it to draft; so does the author editing one in the queue
+        status: d.status === "rejected" || authorWithdrawing ? "draft" : d.status,
       },
     });
     if (after.subject !== d.subject || after.bodyHtml !== d.bodyHtml) await addVersion(tx, id, actor, "edited", after);
@@ -274,7 +284,8 @@ export async function approveDraft(actor: Actor, id: string, opts: ScheduleInput
   if (!["pending_approval", "draft", "rejected"].includes(d.status)) {
     throw new AppError("rule_violation", `This email is ${d.status.replace("_", " ")}; nothing to approve`);
   }
-  const { checks } = await checkDraft(d);
+  await ensureSendable(actor, d.contactId);
+  const { checks } = await checkDraft(await loadDraft(id));
   if (hasErrors(checks)) throw new AppError("rule_violation", "Pre-send checks failed", { checks });
   const input: ScheduleInput = {
     mode: opts.mode ?? "slot",
@@ -386,7 +397,7 @@ export async function diffAgainstTemplate(actor: Actor, id: string) {
 }
 
 /** Send a test copy to the signed-in person's own address through the draft's mailbox. People only. */
-export async function sendTestToSelf(actor: Actor, id: string, toAddress: string) {
+export async function sendTestToSelf(actor: Actor, id: string, toAddress: string, opts: { prefix?: boolean } = {}) {
   requireScope(actor, "write");
   if (actor.type !== "user") throw new AppError("forbidden", "Only people can send test emails");
   const d = await loadDraft(id);
@@ -395,7 +406,7 @@ export async function sendTestToSelf(actor: Actor, id: string, toAddress: string
   const creds = await mailboxCredentials(d.mailboxId);
   const res = await sendViaSmtp(
     { host: creds.smtpHost, port: creds.smtpPort, secure: creds.smtpSecure, username: creds.username, password: creds.password },
-    { from: { name: creds.fromName, address: creds.address }, to: toAddress, rendered, subjectPrefix: "[TEST] " },
+    { from: { name: creds.fromName, address: creds.address }, to: toAddress, rendered, subjectPrefix: opts.prefix === false ? "" : (await getSettings()).testSubjectPrefix },
   );
   await prisma.$transaction((tx) => logActivity(tx, actor, "send_test", "email", id, null, { to: toAddress, messageId: res.messageId }));
   return res;

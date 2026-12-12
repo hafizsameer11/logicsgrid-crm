@@ -4,7 +4,7 @@ import { Button, Dialog, ErrorText, Input, Select, cn } from "@/components/ui";
 import { ApiError, api, errMsg } from "@/lib/client";
 import { fmtInZone } from "@/lib/format";
 
-export type ScheduleBody = { mode: "slot" | "exact"; at: string | null; timezone: string | null };
+export type ScheduleBody = { mode: "slot" | "exact" | "now"; at: string | null; timezone: string | null };
 
 type Plan = {
   at: string;
@@ -49,7 +49,7 @@ export function SchedulePicker({
   confirmLabel: string;
   onConfirm: (body: ScheduleBody) => Promise<void>;
 }) {
-  const [kind, setKind] = useState<"next" | "after" | "exact">("next");
+  const [kind, setKind] = useState<"next" | "after" | "exact" | "now">("next");
   const [at, setAt] = useState(localStamp(1, 9));
   const [zone, setZone] = useState<"recipient" | "mailbox" | "mine">("recipient");
   const [plan, setPlan] = useState<Plan | null>(null);
@@ -59,8 +59,8 @@ export function SchedulePicker({
   const myTz = useMemo(browserTz, []);
 
   const body: ScheduleBody = {
-    mode: kind === "exact" ? "exact" : "slot",
-    at: kind === "next" ? null : at || null,
+    mode: kind === "exact" ? "exact" : kind === "now" ? "now" : "slot",
+    at: kind === "next" || kind === "now" ? null : at || null,
     timezone: zone === "mine" ? myTz : zone,
   };
 
@@ -97,9 +97,10 @@ export function SchedulePicker({
           {opt("next", "Next available time", "The earliest moment the sending rules allow.")}
           {opt("after", "Not before…", "Rules still apply, starting from your time.")}
           {opt("exact", "Exactly at…", "Sends at that minute. Refused if it breaks a hard rule.")}
+          {opt("now", "Send now (internal test)", "Goes within a minute. Ignores business hours, the daily cap and spacing. Use it for your own addresses, not prospects.")}
         </div>
 
-        {kind !== "next" ? (
+        {kind === "after" || kind === "exact" ? (
           <div className="space-y-2">
             <div className="flex gap-2">
               <Input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} />

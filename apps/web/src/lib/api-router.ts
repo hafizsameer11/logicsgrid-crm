@@ -49,6 +49,8 @@ export const routes: RouteDef[] = [
     handler: ({ actor, params }) => core.getContact(actor, params.id!) },
   { method: "PATCH", path: "/contacts/{id}", tag: "Contacts", scope: "write", summary: "Update a contact", body: core.contactUpdate,
     handler: ({ actor, params, body }) => core.updateContact(actor, params.id!, body) },
+  { method: "POST", path: "/contacts/{id}/verify", tag: "Contacts", scope: "write", summary: "Check the contact's email with the verification service now",
+    handler: ({ actor, params }) => core.verifyContactEmail(actor, params.id!) },
   { method: "DELETE", path: "/contacts/{id}", tag: "Contacts", scope: "write", summary: "Soft-delete a contact (non-admins get an approval request)",
     handler: ({ actor, params }) => core.deleteContact(actor, params.id!) },
 
@@ -138,7 +140,7 @@ export const routes: RouteDef[] = [
   { method: "POST", path: "/emails/bulk-approve", tag: "Approvals", scope: "send", adminOnly: true, summary: "Approve several emails",
     body: idList.extend({ scheduledAt: z.string().nullish() }),
     handler: ({ actor, body }) => {
-      const b = body as { ids: string[]; at?: string | null; mode?: "slot" | "exact"; timezone?: string | null; scheduledAt?: string | null };
+      const b = body as { ids: string[]; at?: string | null; mode?: "slot" | "exact" | "now"; timezone?: string | null; scheduledAt?: string | null };
       return core.bulkApprove(actor, b.ids, { at: b.at ?? b.scheduledAt ?? null, mode: b.mode ?? "slot", timezone: b.timezone });
     } },
   { method: "GET", path: "/emails/{id}", tag: "Email", scope: "read", summary: "Get a draft with version history",
@@ -202,10 +204,11 @@ export const routes: RouteDef[] = [
   { method: "POST", path: "/emails/{id}/reject", tag: "Approvals", scope: "send", adminOnly: true, summary: "Reject with a comment (returns to author)",
     body: z.object({ comment: z.string().min(1) }),
     handler: ({ actor, params, body }) => core.rejectDraft(actor, params.id!, (body as { comment: string }).comment) },
-  { method: "POST", path: "/emails/{id}/test", tag: "Email", scope: "write", summary: "Send a test copy to yourself",
-    handler: ({ actor, params, user }) => {
+  { method: "POST", path: "/emails/{id}/test", tag: "Email", scope: "write", summary: "Send a test copy to yourself. prefix=false leaves the subject exactly as it is",
+    body: z.object({ prefix: z.boolean().optional() }).optional(),
+    handler: ({ actor, params, user, body }) => {
       if (!user) throw new core.AppError("forbidden", "Sign in to the web app to send tests");
-      return core.sendTestToSelf(actor, params.id!, user.email);
+      return core.sendTestToSelf(actor, params.id!, user.email, { prefix: (body as { prefix?: boolean } | undefined)?.prefix });
     } },
   { method: "GET", path: "/emails/{id}/diff", tag: "Email", scope: "read", summary: "Diff against the source template",
     handler: ({ actor, params }) => core.diffAgainstTemplate(actor, params.id!) },
@@ -247,6 +250,11 @@ export const routes: RouteDef[] = [
   { method: "GET", path: "/settings", tag: "Admin", scope: "read", summary: "Business settings", handler: ({ actor }) => core.readSettings(actor) },
   { method: "PATCH", path: "/settings", tag: "Admin", scope: "write", adminOnly: true, summary: "Update business settings", body: core.settingsSchema.partial(),
     handler: ({ actor, body }) => core.updateSettings(actor, body) },
+  { method: "GET", path: "/settings/verification", tag: "Admin", scope: "read", summary: "Email verification setup (never returns the key)",
+    handler: ({ actor }) => core.verifierStatus(actor) },
+  { method: "POST", path: "/settings/verification-key", tag: "Admin", scope: "write", adminOnly: true, summary: "Save or clear the verification service's API key",
+    body: z.object({ key: z.string().max(200).nullable() }),
+    handler: ({ actor, body }) => core.setVerifierKey(actor, (body as { key: string | null }).key) },
   { method: "GET", path: "/users", tag: "Admin", scope: "read", adminOnly: true, summary: "List users", handler: ({ actor }) => core.listUsers(actor) },
   { method: "POST", path: "/users", tag: "Admin", scope: "write", adminOnly: true, summary: "Add a user", body: core.newUserInput,
     handler: ({ actor, body }) => core.createUser(actor, body) },

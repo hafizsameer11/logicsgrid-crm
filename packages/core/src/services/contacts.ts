@@ -5,6 +5,7 @@ import { AppError, notFound } from "../errors";
 import { logActivity } from "../activity";
 import { contactInput, contactUpdate, leadSearch, type LeadSearch } from "../validation";
 import { requestApproval } from "./approvals";
+import { markContactUndeliverable } from "./bounces";
 
 export function contactName(c: { firstName?: string | null; lastName?: string | null; email?: string | null }) {
   const n = [c.firstName, c.lastName].filter(Boolean).join(" ");
@@ -82,6 +83,7 @@ export async function createContact(actor: Actor, input: unknown) {
     const contact = softDeleted
       ? await tx.contact.update({ where: { id: softDeleted.id }, data: { ...data, deletedAt: null } })
       : await tx.contact.create({ data });
+    if (contact.isPrimary && contact.companyId) await tx.contact.updateMany({ where: { companyId: contact.companyId, id: { not: contact.id } }, data: { isPrimary: false } });
     await logActivity(tx, actor, "create", "contact", contact.id, null, contact);
     return contact;
   });
@@ -97,8 +99,20 @@ export async function updateContact(actor: Actor, id: string, input: unknown) {
     if (clash) throw new AppError("conflict", `A contact with email ${data.email} already exists`, { id: clash.id });
   }
   return prisma.$transaction(async (tx) => {
-    const after = await tx.contact.update({ where: { id }, data });
+    // a new address hasn't been checked yet
+    const emailChanged = data.email !== undefined && data.email !== before.email;
+    const after = await tx.contact.update({
+      where: { id },
+      data: { ...data, ...(emailChanged && data.emailStatus === undefined ? { emailStatus: "unverified", emailCheckedAt: null, emailCheckNote: null } : {}) },
+    });
+    if (after.isPrimary && !before.isPrimary && after.companyId) {
+      await tx.contact.updateMany({ where: { companyId: after.companyId, id: { not: id } }, data: { isPrimary: false } });
+    }
     await logActivity(tx, actor, "update", "contact", id, before, after);
+    // marking an address bounced or invalid stops everything still going to it
+    if ((after.emailStatus === "bounced" || after.emailStatus === "invalid") && after.emailStatus !== before.emailStatus) {
+      await markContactUndeliverable(tx, actor, id, { status: after.emailStatus, reason: `Marked ${after.emailStatus} by ${actor.name}` });
+    }
     return after;
   });
 }

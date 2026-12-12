@@ -27,4 +27,7 @@ export * from "./services/scheduling";
 export * from "./services/sequences";
 export * from "./services/sending";
 export * from "./services/inbox";
+export * from "./services/verify";
+export * from "./services/bounces";
+export * from "./services/oauth";
 export type { Sequence, SequenceStep, Enrollment, Message } from "@prisma/client";

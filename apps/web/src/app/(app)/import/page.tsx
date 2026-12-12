@@ -6,7 +6,7 @@ export default function ImportPage() {
     <>
       <PageHeader
         title="Import leads"
-        description="Upload a CSV (for Google Sheets: File → Download → CSV). Companies are deduped by domain, contacts by email."
+        description="Upload a CSV (for Google Sheets: File → Download → CSV). Companies are deduped by domain (or by name when there's no website), contacts by email."
       />
       <Importer />
     </>

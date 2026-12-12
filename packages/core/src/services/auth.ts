@@ -1,3 +1,4 @@
+import { actorFromAccessToken } from "./oauth";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import type { Role } from "@prisma/client";
@@ -191,6 +192,7 @@ export async function revokeApiKey(actor: Actor, id: string) {
 /** Resolve "Bearer lgc_xxx.yyy" to an Actor, or null. */
 export async function actorFromApiKey(key: string | null | undefined): Promise<Actor | null> {
   if (!key) return null;
+  if (key.trim().startsWith("lgo_")) return actorFromAccessToken(key.trim());
   const k = await prisma.apiKey.findUnique({ where: { keyHash: sha256(key.trim()) } });
   if (!k || k.revokedAt) return null;
   if (!k.lastUsedAt || Date.now() - k.lastUsedAt.getTime() > 60_000) {

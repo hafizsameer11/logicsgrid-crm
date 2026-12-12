@@ -1,10 +1,10 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Pencil, Trash2 } from "lucide-react";
+import { MailCheck, Pencil, Trash2 } from "lucide-react";
 import { Button, Dialog, ErrorText } from "@/components/ui";
 import { api, errMsg } from "@/lib/client";
-import { ContactFields } from "../../companies/[id]/client";
+import { ContactFields, contactPayload } from "../../companies/[id]/client";
 
 type Contact = Record<string, unknown> & { id: string; unsubscribed: boolean };
 
@@ -14,12 +14,35 @@ export function ContactActions({ contact, isAdmin }: { contact: Contact; isAdmin
   const [unsub, setUnsub] = useState(contact.unsubscribed);
   const [form, setForm] = useState<Record<string, string>>(() => {
     const f: Record<string, string> = {};
-    for (const k of ["firstName", "lastName", "title", "email", "emailStatus", "city", "linkedinUrl", "linkedinStatus", "timezone", "customLine"]) f[k] = contact[k] == null ? "" : String(contact[k]);
+    for (const k of ["firstName", "lastName", "title", "email", "emailStatus", "emailSource", "phone", "city", "linkedinUrl", "linkedinStatus", "timezone", "customLine"]) f[k] = contact[k] == null ? "" : String(contact[k]);
+    f.isDecisionMaker = String(Boolean(contact.isDecisionMaker));
+    f.isPrimary = String(Boolean(contact.isPrimary));
     return f;
   });
   const [error, setError] = useState("");
+  const [verifying, setVerifying] = useState(false);
   return (
     <>
+      {contact.email ? (
+        <Button
+          variant="outline"
+          loading={verifying}
+          onClick={async () => {
+            setVerifying(true);
+            try {
+              const r = await api<{ emailStatus: string; result: string }>(`/contacts/${contact.id}/verify`, { body: {} });
+              alert(`Result: ${r.emailStatus} (${r.result})`);
+              router.refresh();
+            } catch (e) {
+              alert(errMsg(e));
+            } finally {
+              setVerifying(false);
+            }
+          }}
+        >
+          <MailCheck className="h-4 w-4" /> Verify email
+        </Button>
+      ) : null}
       <Button variant="outline" onClick={() => setOpen(true)}><Pencil className="h-4 w-4" /> Edit</Button>
       <Button
         variant="outline"
@@ -43,7 +66,7 @@ export function ContactActions({ contact, isAdmin }: { contact: Contact; isAdmin
             e.preventDefault();
             setError("");
             try {
-              await api(`/contacts/${contact.id}`, { method: "PATCH", body: { ...form, unsubscribed: unsub } });
+              await api(`/contacts/${contact.id}`, { method: "PATCH", body: { ...contactPayload(form), unsubscribed: unsub } });
               setOpen(false);
               router.refresh();
             } catch (err) {

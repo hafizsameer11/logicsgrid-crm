@@ -34,8 +34,9 @@ export function runStaticChecks(r: Rendered, recipient: RecipientInfo, opts: { i
   if (!recipient.email) add("recipient", "error", "The contact has no email address.");
   else if (recipient.unsubscribed) add("recipient", "error", "The contact has unsubscribed. Emails to them are blocked.");
   else if (recipient.emailStatus === "bounced") add("recipient", "error", "The contact's email bounced. Emails to them are blocked.");
+  else if (recipient.emailStatus === "invalid") add("recipient", "error", "The contact's email failed verification. Emails to them are blocked.");
   else if (recipient.emailStatus === "risky") add("recipient", "warning", "The contact's email is marked risky.");
-  else if (recipient.emailStatus === "unverified") add("recipient", "warning", "The contact's email is unverified.");
+  else if (recipient.emailStatus === "unverified") add("recipient", "warning", "The contact's email is unverified. It is checked when the email is approved.");
   else add("recipient", "ok", "Recipient can be emailed.");
 
   if (!opts.hasMailbox) add("mailbox", "error", "Pick a sending mailbox.");

@@ -22,6 +22,11 @@ export async function listCompanies(actor: Actor, params: LeadSearch) {
   if (p.minFit !== undefined) where.fitScore = { gte: p.minFit };
   if (p.tag) where.tags = { has: p.tag };
   if (p.stage) where.deals = { some: { deletedAt: null, stage: p.stage } };
+  if (p.researchStatus) where.researchStatus = p.researchStatus;
+  if (p.outsourcingSignal) where.outsourcingSignal = p.outsourcingSignal;
+  if (p.platform) where.platform = { equals: p.platform, mode: "insensitive" };
+  if (p.competitors === "exclude") where.isCompetitor = false;
+  if (p.competitors === "only") where.isCompetitor = true;
   if (p.emailStatus) where.contacts = { some: { deletedAt: null, emailStatus: p.emailStatus } };
 
   const [items, total] = await Promise.all([
@@ -59,10 +64,16 @@ export async function findCompanyByDomain(domain: string) {
   return prisma.company.findUnique({ where: { domain } });
 }
 
+/** Research marked done without a date gets today's date. */
+export function withResearchDate<T extends { researchStatus?: string; researchedAt?: Date | null }>(data: T, before?: { researchStatus: string } | null): T {
+  if (data.researchStatus === "done" && before?.researchStatus !== "done" && data.researchedAt === undefined) return { ...data, researchedAt: new Date() };
+  return data;
+}
+
 export async function createCompany(actor: Actor, input: unknown) {
   requireScope(actor, "write");
-  const data = companyInput.parse(input);
-  const existing = await prisma.company.findUnique({ where: { domain: data.domain } });
+  const data = withResearchDate(companyInput.parse(input));
+  const existing = data.domain ? await prisma.company.findUnique({ where: { domain: data.domain } }) : null;
   if (existing && !existing.deletedAt) {
     throw new AppError("conflict", `A company with domain ${data.domain} already exists`, { id: existing.id });
   }
@@ -81,9 +92,10 @@ export async function createCompany(actor: Actor, input: unknown) {
 
 export async function updateCompany(actor: Actor, id: string, input: unknown) {
   requireScope(actor, "write");
-  const data = companyUpdate.parse(input);
+  const parsed = companyUpdate.parse(input);
   const before = await prisma.company.findFirst({ where: { id, deletedAt: null } });
   if (!before) notFound("Company");
+  const data = withResearchDate(parsed, before);
   if (data.domain && data.domain !== before.domain) {
     const clash = await prisma.company.findUnique({ where: { domain: data.domain } });
     if (clash) throw new AppError("conflict", `A company with domain ${data.domain} already exists`, { id: clash.id });

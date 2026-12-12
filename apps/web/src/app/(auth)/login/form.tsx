@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Button, ErrorText, Field, Input } from "@/components/ui";
 import { api, errMsg } from "@/lib/client";
+import { safeNext } from "@/lib/format";
 
 export function LoginForm() {
   const [email, setEmail] = useState("");
@@ -17,7 +18,8 @@ export function LoginForm() {
         setError("");
         try {
           const r = await api<{ needsTotp: boolean }>("/api/auth/login", { body: { email, password } });
-          window.location.assign(r.needsTotp ? "/login/totp" : "/");
+          const next = safeNext(new URLSearchParams(window.location.search).get("next"));
+          window.location.assign(r.needsTotp ? `/login/totp${next !== "/" ? `?next=${encodeURIComponent(next)}` : ""}` : next);
         } catch (err) {
           setError(errMsg(err));
           setLoading(false);

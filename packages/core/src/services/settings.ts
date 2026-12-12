@@ -16,6 +16,15 @@ export const settingsSchema = z.object({
   recipientEnd: z.string().regex(/^\d{1,2}:\d{2}$/).default("17:00"),
   recipientDays: z.string().regex(/^[1-7](,[1-7])*$/).default("1,2,3,4,5"),
   enforceRecipientHours: z.enum(["true", "false"]).default("true"),
+  // email verification before approval
+  verifierProvider: z.enum(["none", "millionverifier", "zerobounce"]).default("none"),
+  requireVerifiedEmail: z.enum(["true", "false"]).default("true"),
+  /** catch-all and "unknown" results; many small agencies use catch-all domains */
+  allowRiskyEmail: z.enum(["true", "false"]).default("true"),
+  /** re-check an address whose last check is older than this many days */
+  reverifyAfterDays: z.string().regex(/^\d{1,3}$/).default("60"),
+  // tests
+  testSubjectPrefix: z.string().max(40).default("[TEST] "),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

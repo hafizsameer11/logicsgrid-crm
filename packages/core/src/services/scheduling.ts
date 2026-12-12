@@ -10,8 +10,11 @@ import { formatInZone, hhmm, localDateKey, recipientTimeZone, startOfLocalDay, z
 import { getSettings, type Settings } from "./settings";
 
 export const scheduleInput = z.object({
-  /** slot: the next allowed time not before `at` (or now); exact: precisely `at` */
-  mode: z.enum(["slot", "exact"]).default("slot"),
+  /**
+   * slot: the next allowed time not before `at` (or now); exact: precisely `at`;
+   * now: straight away, ignoring business hours, the cap and spacing (for internal tests)
+   */
+  mode: z.enum(["slot", "exact", "now"]).default("slot"),
   /** an ISO instant, or a local "YYYY-MM-DDTHH:MM" read in `timezone` */
   at: z.string().optional().nullable(),
   /** which zone a local `at` is in: "recipient", "mailbox", or an IANA zone. Defaults to recipient. */
@@ -90,7 +93,7 @@ export function resolveAt(at: string | null | undefined, zone: string): Date | n
 
 export interface Plan {
   at: Date;
-  mode: "slot" | "exact";
+  mode: "slot" | "exact" | "now";
   notes: string[];
   recipientTimezone: string;
   mailboxTimezone: string;
@@ -125,7 +128,9 @@ export async function planSend(db: Tx | typeof prisma, d: DraftForPlan, input: S
   const busy = await busyTimes(db, mailbox.id, wanted ?? new Date(), d.id);
 
   let result: { at: Date; notes: string[] };
-  if (mode === "exact") {
+  if (mode === "now") {
+    result = { at: new Date(), notes: ["Sends straight away: business hours, the daily cap and spacing are ignored."] };
+  } else if (mode === "exact") {
     if (!wanted) throw new AppError("bad_request", "Pick a date and time for an exact send");
     const v = exactViolations({ mailbox: mr, recipient: rr, earliest: wanted, busy, at: wanted });
     if (v.length) {

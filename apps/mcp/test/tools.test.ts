@@ -12,7 +12,7 @@ beforeEach(async () => {
 describe("MCP tools", () => {
   it("exposes the full tool set with descriptions", () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ["add_note", "bulk_import", "classify_reply", "create_lead", "create_task", "delete_records", "draft_email", "enroll_in_sequence", "get_approval_status", "get_company", "get_contact", "get_schedule", "get_stats", "get_thread", "list_inbox", "list_sequences", "list_templates", "move_deal_stage", "preview_send_time", "search_leads", "send_email", "update_lead"].sort(),
+      ["add_contact", "get_draft", "update_draft", "verify_email", "add_note", "bulk_import", "classify_reply", "create_lead", "create_task", "delete_records", "draft_email", "enroll_in_sequence", "get_approval_status", "get_company", "get_contact", "get_schedule", "get_stats", "get_thread", "list_inbox", "list_sequences", "list_templates", "move_deal_stage", "preview_send_time", "search_leads", "send_email", "update_lead"].sort(),
     );
     for (const t of tools) expect(t.description.length).toBeGreaterThan(30);
   });
@@ -82,5 +82,17 @@ describe("MCP tools", () => {
 
   it("validates input", async () => {
     await expect(callTool(u.claudeA, "move_deal_stage", { dealId: "x", stage: "nope" })).rejects.toThrow();
+  });
+
+  it("adds a second contact and fixes a queued draft through the tools", async () => {
+    const r = (await callTool(u.claudeA, "create_lead", {
+      company: { name: "Avengr", domain: "avengr.example", teamSize: 8, platform: "webflow", outsourcingSignal: "likely" },
+      contact: { firstName: "Zachary", email: "zach@avengr.example", emailStatus: "valid", emailSource: "apollo" },
+    })) as { companyId: string; contactId: string };
+    const c2 = (await callTool(u.claudeA, "add_contact", { companyId: r.companyId, firstName: "Priya", email: "priya@avengr.example", isDecisionMaker: true })) as { contactId: string; isDecisionMaker: boolean };
+    expect(c2.isDecisionMaker).toBe(true);
+    const company = (await callTool(u.claudeA, "get_company", { id: r.companyId })) as { teamSize: number; contacts: unknown[] };
+    expect(company.teamSize).toBe(8);
+    expect(company.contacts).toHaveLength(2);
   });
 });

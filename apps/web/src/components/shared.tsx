@@ -16,7 +16,7 @@ export function StageBadge({ stage }: { stage: string }) {
   return <Badge tone={STAGE_TONE[stage]}>{STAGE_LABEL[stage] ?? stage}</Badge>;
 }
 
-const EMAIL_TONE: Record<string, "default" | "green" | "amber" | "red"> = { unverified: "default", valid: "green", risky: "amber", bounced: "red" };
+const EMAIL_TONE: Record<string, "default" | "green" | "amber" | "red"> = { unverified: "default", valid: "green", risky: "amber", invalid: "red", bounced: "red" };
 export function EmailStatusBadge({ status }: { status: string }) {
   return <Badge tone={EMAIL_TONE[status]}>{status}</Badge>;
 }

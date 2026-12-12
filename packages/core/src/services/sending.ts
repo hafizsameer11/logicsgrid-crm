@@ -9,7 +9,8 @@ import { renderEmail } from "../email/render";
 import { getSettings } from "./settings";
 import { mailboxCredentials } from "./mailboxes";
 import { busyTimes, mailboxRules, planSend } from "./scheduling";
-import { advanceEnrollment, stopContactEnrollments } from "./sequences";
+import { advanceEnrollment } from "./sequences";
+import { markContactUndeliverable } from "./bounces";
 
 const sender: Actor = { ...systemActor, name: "Sender" };
 const MAX_ATTEMPTS = 3;
@@ -65,13 +66,14 @@ async function sendOne(id: string, now: Date): Promise<DispatchResult> {
   const c = d.contact;
 
   // hard rules, checked again at the moment of sending
-  const blocked = !c.email ? "Contact has no email" : c.deletedAt ? "Contact was deleted" : c.unsubscribed ? "Contact unsubscribed" : c.emailStatus === "bounced" ? "Contact's address bounced" : null;
+  const blocked = !c.email ? "Contact has no email" : c.deletedAt ? "Contact was deleted" : c.unsubscribed ? "Contact unsubscribed" : c.emailStatus === "bounced" ? "Contact's address bounced" : c.emailStatus === "invalid" ? "Contact's address failed verification" : null;
   if (blocked) return setBack(id, { status: "failed", lastError: blocked, attempts: { decrement: 1 } }, blocked, "failed");
 
   // late (worker was down) or the day's cap is already used: put it on the next allowed slot
   const rules = mailboxRules(d.mailbox);
   const busy = (await busyTimes(prisma, d.mailbox.id, now, id)).filter((t) => t <= now);
-  const capFull = usedOnDay(rules, busy, now) >= effectiveCap(rules, now);
+  const forced = d.scheduleMode === "now";
+  const capFull = !forced && usedOnDay(rules, busy, now) >= effectiveCap(rules, now);
   const late = d.scheduleMode === "slot" && d.scheduledAt && now.getTime() - d.scheduledAt.getTime() > LATE_MS;
   if (capFull || late) {
     const plan = await planSend(prisma, d, { mode: "slot", at: now.toISOString() });
@@ -104,9 +106,7 @@ async function sendOne(id: string, now: Date): Promise<DispatchResult> {
     if (isHardBounce(err)) {
       await prisma.$transaction(async (tx) => {
         await tx.emailDraft.update({ where: { id }, data: { status: "failed", lastError: `Bounced: ${msg}` } });
-        await tx.contact.update({ where: { id: c.id }, data: { emailStatus: "bounced" } });
-        await stopContactEnrollments(tx, c.id, "bounced", "Address bounced");
-        await logActivity(tx, sender, "bounce", "contact", c.id, { emailStatus: c.emailStatus }, { emailStatus: "bounced", reason: msg });
+        await markContactUndeliverable(tx, sender, c.id, { reason: `Address bounced: ${msg.slice(0, 200)}` });
       });
       return { id, outcome: "failed", detail: `Bounced: ${msg}` };
     }

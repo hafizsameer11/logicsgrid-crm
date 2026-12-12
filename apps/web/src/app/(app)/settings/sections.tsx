@@ -165,6 +165,68 @@ const blankMailbox = {
   dailyCap: 30, warmupEnabled: true, warmupStartCap: 5, warmupIncrement: 2, timezone: "Europe/London", windowStart: "00:00", windowEnd: "23:59", sendDays: [1, 2, 3, 4, 5, 6, 7], minGapMinutes: 4, maxGapMinutes: 9, paused: false, active: true,
 };
 
+export function VerificationSection({ settings, hasKey }: { settings: Record<string, string>; hasKey: boolean }) {
+  const router = useRouter();
+  const [form, setForm] = useState(settings);
+  const [key, setKey] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+  const set = (k: string, v: string) => { setForm({ ...form, [k]: v }); setSaved(false); };
+  return (
+    <Card id="verification">
+      <CardHeader title="Email verification and tests" />
+      <form className="grid gap-4 p-3.5 md:grid-cols-2" onSubmit={async (e) => {
+        e.preventDefault();
+        setError("");
+        try {
+          await api("/settings", { method: "PATCH", body: {
+            verifierProvider: form.verifierProvider, requireVerifiedEmail: form.requireVerifiedEmail, allowRiskyEmail: form.allowRiskyEmail,
+            reverifyAfterDays: form.reverifyAfterDays, testSubjectPrefix: form.testSubjectPrefix,
+          } });
+          if (key.trim()) { await api("/settings/verification-key", { method: "POST", body: { key: key.trim() } }); setKey(""); }
+          setSaved(true);
+          router.refresh();
+        } catch (err) { setError(errMsg(err)); }
+      }}>
+        <div className="md:col-span-2"><ErrorText>{error}</ErrorText></div>
+        <div className="md:col-span-2 text-[12.5px] text-zinc-600">
+          Every email is checked before it can be approved. Addresses that haven&apos;t been checked recently are verified with the service below when you approve. Invalid addresses are blocked and their sequences stop.
+        </div>
+        <Field label="Verification service">
+          <Select className="w-full" value={form.verifierProvider ?? "none"} onChange={(e) => set("verifierProvider", e.target.value)}>
+            <option value="none">None (only addresses marked valid can be approved)</option>
+            <option value="millionverifier">MillionVerifier</option>
+            <option value="zerobounce">ZeroBounce</option>
+          </Select>
+        </Field>
+        <Field label={hasKey ? "API key (saved; type a new one to replace it)" : "API key"}>
+          <div className="flex gap-2">
+            <Input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={hasKey ? "••••••••" : "Paste the key from your account"} />
+            {hasKey ? (
+              <Button type="button" variant="outline" onClick={async () => {
+                if (!confirm("Remove the saved key?")) return;
+                await api("/settings/verification-key", { method: "POST", body: { key: null } });
+                router.refresh();
+              }}>Remove</Button>
+            ) : null}
+          </div>
+        </Field>
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={form.requireVerifiedEmail !== "false"} onChange={(e) => set("requireVerifiedEmail", e.target.checked ? "true" : "false")} />
+          Require a verified address before approving (recommended)
+        </label>
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={form.allowRiskyEmail !== "false"} onChange={(e) => set("allowRiskyEmail", e.target.checked ? "true" : "false")} />
+          Allow catch-all and unknown results
+        </label>
+        <Field label="Check addresses again after (days)"><Input type="number" min={1} max={365} value={form.reverifyAfterDays ?? "60"} onChange={(e) => set("reverifyAfterDays", e.target.value)} /></Field>
+        <Field label="Subject prefix for test emails (empty for none)"><Input value={form.testSubjectPrefix ?? ""} onChange={(e) => set("testSubjectPrefix", e.target.value)} placeholder="[TEST] " /></Field>
+        <div className="flex items-center gap-3 md:col-span-2"><Button>Save</Button><Saved show={saved} /></div>
+      </form>
+    </Card>
+  );
+}
+
 export function MailboxesSection({ mailboxes }: { mailboxes: Mailbox[] }) {
   const router = useRouter();
   const [edit, setEdit] = useState<(Partial<Mailbox> & { password?: string }) | null>(null);

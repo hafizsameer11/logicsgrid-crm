@@ -10,6 +10,8 @@ export function middleware(req: NextRequest) {
     const url = req.nextUrl.clone();
     url.pathname = "/login";
     url.search = "";
+    // come back here after signing in (only for real pages, e.g. the Claude sign-in screen)
+    if (pathname !== "/" && req.method === "GET") url.searchParams.set("next", pathname + req.nextUrl.search);
     return NextResponse.redirect(url);
   }
   return NextResponse.next();

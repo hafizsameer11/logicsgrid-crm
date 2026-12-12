@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Button, ErrorText, Field, Input } from "@/components/ui";
 import { api, errMsg } from "@/lib/client";
+import { safeNext } from "@/lib/format";
 
 export default function TotpPage() {
   const [code, setCode] = useState("");
@@ -16,7 +17,7 @@ export default function TotpPage() {
         setError("");
         try {
           await api("/api/auth/totp", { body: { code } });
-          window.location.assign("/");
+          window.location.assign(safeNext(new URLSearchParams(window.location.search).get("next")));
         } catch (err) {
           setError(errMsg(err));
           setLoading(false);

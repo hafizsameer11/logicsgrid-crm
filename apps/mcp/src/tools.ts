@@ -19,7 +19,7 @@ const emailStatus = z.enum(core.EMAIL_STATUSES);
 
 const companyShape = {
   name: z.string().describe("Company name"),
-  domain: z.string().describe("Company domain or website, e.g. studiox.co.uk (used to dedupe)"),
+  domain: z.string().optional().describe("Company domain or website, e.g. studiox.co.uk (used to dedupe). Leave out when the lead has no website; then companies are matched by exact name."),
   segment: z.string().optional().describe("e.g. 'Design agency', 'Marketing agency'"),
   country: z.string().optional().describe("UK, US, AU or NZ"),
   city: z.string().optional(),
@@ -27,6 +27,16 @@ const companyShape = {
   fitScore: z.number().int().min(0).max(100).optional().describe("0-100, how well they fit the ideal client profile"),
   source: z.string().optional().describe("Where you found them"),
   tags: z.array(z.string()).optional(),
+  sharedEmail: z.string().optional().describe("Shared inbox, e.g. hello@agency.co.uk"),
+  phone: z.string().optional(),
+  linkedinUrl: z.string().optional().describe("Company LinkedIn page URL"),
+  teamSize: z.number().int().min(0).optional().describe("Number of people"),
+  platform: z.enum(core.PLATFORMS).optional().describe("What their own site is built on"),
+  outsourcingSignal: z.enum(core.OUTSOURCING_SIGNALS).optional().describe("Do they outsource builds? likely, in_house, says_no or unknown"),
+  isCompetitor: z.boolean().optional().describe("True if they sell the same white-label service we do"),
+  researchStatus: z.enum(core.RESEARCH_STATUSES).optional().describe("Setting 'done' stamps today's date unless researchedAt is given"),
+  researchedAt: z.string().optional().describe("ISO date the research was done"),
+  customFields: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional().describe("Any extra facts as a flat JSON object. Replaces the whole object, so send the existing keys too."),
 };
 const contactShape = {
   firstName: z.string().optional(),
@@ -38,6 +48,11 @@ const contactShape = {
   city: z.string().optional(),
   timezone: z.string().optional().describe("IANA zone, e.g. Europe/London"),
   customLine: z.string().optional().describe("A personalised opening line, used as {{custom_line}}"),
+  emailSource: z.enum(core.EMAIL_SOURCES).optional().describe("Where the email address came from: apollo, website, guessed, linkedin, referral or other"),
+  isDecisionMaker: z.boolean().optional(),
+  isPrimary: z.boolean().optional().describe("The main contact for the company; setting it clears it on the others"),
+  phone: z.string().optional(),
+  linkedinStatus: z.string().optional().describe("e.g. requested, connected, messaged"),
 };
 
 /** Strip bulky fields so tool results stay compact. */
@@ -60,6 +75,10 @@ export const tools: ToolDef[] = [
       minFit: z.number().int().optional(),
       emailStatus: emailStatus.optional(),
       tag: z.string().optional(),
+      researchStatus: z.enum(core.RESEARCH_STATUSES).optional(),
+      outsourcingSignal: z.enum(core.OUTSOURCING_SIGNALS).optional(),
+      platform: z.string().optional(),
+      competitors: z.enum(["include", "exclude", "only"]).optional().describe("Default include"),
       limit: z.number().int().min(1).max(100).optional(),
       offset: z.number().int().min(0).optional(),
     },
@@ -70,6 +89,7 @@ export const tools: ToolDef[] = [
         companies: r.items.map((c) => ({
           id: c.id, name: c.name, domain: c.domain, segment: c.segment, country: c.country, fitScore: c.fitScore,
           stage: c.deals[0]?.stage ?? null, dealId: c.deals[0]?.id ?? null, contacts: c._count.contacts, tags: c.tags,
+          researchStatus: c.researchStatus, outsourcingSignal: c.outsourcingSignal, isCompetitor: c.isCompetitor,
         })),
       };
     },
@@ -83,7 +103,10 @@ export const tools: ToolDef[] = [
       const tl = await core.timeline(actor, { companyId: c.id });
       return {
         ...compactCompany(c as unknown as Record<string, unknown>),
-        contacts: c.contacts.map((p) => ({ id: p.id, name: core.contactName(p), title: p.title, email: p.email, emailStatus: p.emailStatus, unsubscribed: p.unsubscribed })),
+        contacts: c.contacts.map((p) => ({
+          id: p.id, name: core.contactName(p), title: p.title, email: p.email, emailStatus: p.emailStatus, emailSource: p.emailSource,
+          isDecisionMaker: p.isDecisionMaker, isPrimary: p.isPrimary, phone: p.phone, unsubscribed: p.unsubscribed,
+        })),
         deals: c.deals.map((d) => ({ id: d.id, title: d.title, stage: d.stage, value: d.value, nextStep: d.nextStep })),
         notes: c.notes.slice(0, 20).map((n) => ({ text: n.text, by: n.createdBy, at: n.createdAt })),
         tasks: c.tasks.filter((t) => !t.done).map((t) => ({ id: t.id, text: t.text, dueAt: t.dueAt })),
@@ -100,7 +123,9 @@ export const tools: ToolDef[] = [
       const tl = await core.timeline(actor, { contactId: c.id });
       return {
         id: c.id, name: core.contactName(c), firstName: c.firstName, lastName: c.lastName, title: c.title, email: c.email,
-        emailStatus: c.emailStatus, unsubscribed: c.unsubscribed, linkedinUrl: c.linkedinUrl, linkedinStatus: c.linkedinStatus,
+        emailStatus: c.emailStatus, emailSource: c.emailSource, emailCheckedAt: c.emailCheckedAt, emailCheckNote: c.emailCheckNote,
+        isDecisionMaker: c.isDecisionMaker, isPrimary: c.isPrimary, phone: c.phone,
+        unsubscribed: c.unsubscribed, linkedinUrl: c.linkedinUrl, linkedinStatus: c.linkedinStatus,
         city: c.city, timezone: c.timezone, customLine: c.customLine,
         company: c.company ? { id: c.company.id, name: c.company.name, domain: c.company.domain, stage: c.company.deals[0]?.stage ?? null } : null,
         notes: c.notes.slice(0, 20).map((n) => ({ text: n.text, by: n.createdBy, at: n.createdAt })),
@@ -113,7 +138,7 @@ export const tools: ToolDef[] = [
   {
     name: "create_lead",
     description:
-      "Add a company (deduped by domain: an existing company is reused) with an optional main contact. A new company gets a deal in the 'new' stage. Fails with a conflict if the contact email already exists.",
+      "Add a company (deduped by domain, or by exact name when there's no domain: an existing company is reused) with an optional main contact. To add more people to a company that already exists, use add_contact. A new company gets a deal in the 'new' stage. Fails with a conflict if the contact email already exists.",
     input: { company: z.object(companyShape), contact: z.object(contactShape).optional() },
     run: async (actor, a) => {
       const r = await core.createLead(actor, { company: a.company, contact: a.contact });
@@ -140,12 +165,29 @@ export const tools: ToolDef[] = [
   {
     name: "bulk_import",
     description:
-      "Import up to 5,000 leads. Each row: companyName, domain or website, segment, country, city, size, fitScore, source, tags, firstName, lastName (or fullName), title, email, linkedinUrl, customLine. Dedupes companies by domain and contacts by email; returns counts and per-row errors.",
+      "Import up to 5,000 leads. Each row: companyName, domain or website (optional), segment, country, city, size, teamSize, companyPhone, sharedEmail, companyLinkedinUrl, platform, outsourcingSignal, competitor (yes/no), fitScore, source, tags, firstName, lastName (or fullName), title, email, emailSource, decisionMaker (yes/no), phone, linkedinUrl, customLine. Dedupes companies by domain (by name when there's no domain) and contacts by email; returns counts and per-row errors.",
     input: {
-      rows: z.array(z.record(z.union([z.string(), z.number(), z.array(z.string())]))).max(5000),
+      rows: z.array(z.record(z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))).max(5000),
       source: z.string().optional(),
     },
     run: (actor, a) => core.bulkImport(actor, a.rows as unknown[], { source: a.source as string | undefined }),
+  },
+  {
+    name: "add_contact",
+    description:
+      "Add a person to a company that already exists, e.g. a second decision-maker. Fails with a conflict (and the existing contact's id) if the email is already in the CRM. Get companyId from search_leads or get_company.",
+    input: { companyId: z.string(), ...contactShape },
+    run: async (actor, a) => {
+      const { companyId, ...fields } = a as Record<string, unknown>;
+      const c = await core.createContact(actor, { ...fields, companyId });
+      return { contactId: c.id, name: core.contactName(c), email: c.email, isDecisionMaker: c.isDecisionMaker, isPrimary: c.isPrimary };
+    },
+  },
+  {
+    name: "verify_email",
+    description: "Check a contact's email address now with the verification service set up in Settings (MillionVerifier or ZeroBounce). Invalid addresses are blocked and their sequences stop. Emails are also checked automatically when an admin approves them.",
+    input: { contactId: z.string() },
+    run: (actor, a) => core.verifyContactEmail(actor, String(a.contactId)),
   },
   {
     name: "add_note",
@@ -237,6 +279,53 @@ export const tools: ToolDef[] = [
         }
         throw e;
       }
+    },
+  },
+  {
+    name: "update_draft",
+    description:
+      "Fix an email you drafted: change the subject and/or body (or the mailbox or mode). Works on drafts, rejected drafts and your own drafts that are waiting for approval: those are taken out of the queue, edited, and by default submitted again, so the admin sees the new version. Pass only what changes. Sent or scheduled emails can't be edited.",
+    input: {
+      draftId: z.string(),
+      subject: z.string().optional(),
+      body: z.string().optional().describe("The full new body (HTML, or plain text with mode 'plain'). Replaces the old body."),
+      mode: z.enum(["rich", "plain"]).optional(),
+      mailboxId: z.string().optional(),
+      resubmit: z.boolean().optional().describe("Default true: send it back to the approval queue after the edit"),
+    },
+    run: async (actor, a) => {
+      const id = String(a.draftId);
+      const fields = {
+        ...(a.subject !== undefined ? { subject: a.subject } : {}),
+        ...(a.body !== undefined ? { bodyHtml: a.body } : {}),
+        ...(a.mode ? { mode: a.mode } : {}),
+        ...(a.mailboxId ? { mailboxId: a.mailboxId } : {}),
+      };
+      if (!Object.keys(fields).length) throw new core.AppError("bad_request", "Pass a subject, body, mode or mailboxId to change");
+      const after = await core.updateDraft(actor, id, fields);
+      if (a.resubmit === false) return { draftId: id, status: after.status, subject: after.subject };
+      try {
+        const r = await core.submitDraft(actor, id);
+        return { draftId: id, status: "pending_approval", approvalId: r.approvalId, subject: after.subject, warnings: r.checks.filter((c) => c.level === "warning").map((c) => c.message) };
+      } catch (e) {
+        if (e instanceof core.AppError && e.code === "rule_violation") {
+          const checks = ((e.details as { checks?: core.Check[] })?.checks ?? []).filter((c) => c.level !== "ok");
+          return { draftId: id, status: "draft", submitted: false, reason: e.message, problems: checks.map((c) => `${c.level}: ${c.message}`) };
+        }
+        throw e;
+      }
+    },
+  },
+  {
+    name: "get_draft",
+    description: "Read one of your drafts: subject, body, status, the admin's rejection comment if any, and its checks.",
+    input: { draftId: z.string() },
+    run: async (actor, a) => {
+      const d = await core.getDraft(actor, String(a.draftId));
+      return {
+        id: d.id, status: d.status, subject: d.subject, body: d.bodyHtml, mode: d.mode, contactId: d.contactId, mailboxId: d.mailboxId,
+        rejectionComment: d.rejectionComment, scheduledAt: d.scheduledAt, checks: ((d.checks as unknown as core.Check[] | null) ?? []).filter((c) => c.level !== "ok"),
+      };
     },
   },
   {

@@ -3,7 +3,26 @@ import { prisma } from "../db";
 import { type Actor, requireScope } from "../actor";
 import { AppError } from "../errors";
 import { logActivity } from "../activity";
-import { companyInput, contactInput, importRow, normalizeDomain, type ImportRow } from "../validation";
+import type { Prisma } from "@prisma/client";
+import type { Tx } from "../db";
+import { companyInput, contactInput, importRow, normalizeDomain, EMAIL_SOURCES, OUTSOURCING_SIGNALS, PLATFORMS, type ImportRow } from "../validation";
+import { withResearchDate } from "./companies";
+
+/**
+ * Find the company a lead belongs to: by domain when there is one, otherwise by
+ * exact name (case-insensitive) among companies that have no domain either.
+ */
+export async function findCompanyForLead(tx: Tx, domain: string | null | undefined, name: string) {
+  if (domain) return tx.company.findUnique({ where: { domain } });
+  return tx.company.findFirst({ where: { domain: null, name: { equals: name.trim(), mode: "insensitive" } }, orderBy: [{ deletedAt: { sort: "desc", nulls: "first" } }, { createdAt: "asc" }] });
+}
+
+const truthy = (v: unknown) => v === true || (typeof v === "string" && /^(y|yes|true|1|x)$/i.test(v.trim()));
+function pick<T extends readonly string[]>(list: T, v?: string): T[number] | null {
+  if (!v) return null;
+  const k = v.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return (list as readonly string[]).includes(k) ? (k as T[number]) : null;
+}
 
 /** Create a company (or reuse one with the same domain) plus an optional contact and a "new" deal. */
 export const createLeadInput = z.object({
@@ -14,9 +33,10 @@ export const createLeadInput = z.object({
 
 export async function createLead(actor: Actor, input: unknown) {
   requireScope(actor, "write");
-  const data = createLeadInput.parse(input);
+  const parsed = createLeadInput.parse(input);
+  const data = { ...parsed, company: withResearchDate(parsed.company) };
   return prisma.$transaction(async (tx) => {
-    let company = await tx.company.findUnique({ where: { domain: data.company.domain } });
+    let company = await findCompanyForLead(tx, data.company.domain, data.company.name);
     let companyCreated = false;
     if (!company) {
       company = await tx.company.create({ data: data.company });
@@ -37,6 +57,7 @@ export async function createLead(actor: Actor, input: unknown) {
         }
       }
       if (!contact) contact = await tx.contact.create({ data: { ...data.contact, companyId: company.id } });
+      if (contact.isPrimary) await tx.contact.updateMany({ where: { companyId: company.id, id: { not: contact.id } }, data: { isPrimary: false } });
       await logActivity(tx, actor, "create", "contact", contact.id, null, contact);
     }
     let deal = null;
@@ -85,24 +106,34 @@ export async function bulkImport(actor: Actor, rows: unknown[], opts: { source?:
     const r: ImportRow = parsed.data;
     const email = r.email?.trim().toLowerCase() || undefined;
     const rawDomain = r.domain || r.website || (email && !isFreeMail(email) ? email : "");
-    const domain = rawDomain ? normalizeDomain(rawDomain) : "";
-    if (!domain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) {
-      result.errors.push({ row: i + 1, message: "No usable domain (need a domain, website, or business email)" });
+    let domain: string | null = rawDomain ? normalizeDomain(rawDomain) : null;
+    if (domain && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) {
+      if (r.domain) {
+        result.errors.push({ row: i + 1, message: `Not a valid domain: ${r.domain}` });
+        continue;
+      }
+      domain = null; // an unreadable website column is not worth failing the row over
+    }
+    const companyName = r.companyName?.trim() || domain;
+    if (!companyName) {
+      result.errors.push({ row: i + 1, message: "Needs a company name, a domain or website, or a business email" });
       continue;
     }
+    const key = domain ?? `name:${companyName.toLowerCase()}`;
     if (email && !z.string().email().safeParse(email).success) {
       result.errors.push({ row: i + 1, message: `Invalid email: ${email}` });
       continue;
     }
     try {
       await prisma.$transaction(async (tx) => {
-        let companyId = seenDomains.get(domain);
+        let companyId = seenDomains.get(key);
         if (!companyId) {
-          const existing = await tx.company.findUnique({ where: { domain } });
+          const existing = await findCompanyForLead(tx, domain, companyName);
           const fit = r.fitScore === undefined || r.fitScore === "" ? undefined : Math.max(0, Math.min(100, Math.round(Number(r.fitScore))));
           const tags = typeof r.tags === "string" ? r.tags.split(/[,;|]/).map((t) => t.trim()).filter(Boolean) : r.tags;
+          const teamSize = r.teamSize === undefined || r.teamSize === "" ? null : Math.round(Number(r.teamSize));
           const fields = {
-            name: r.companyName || domain,
+            name: companyName,
             segment: r.segment || null,
             country: r.country || null,
             city: r.city || null,
@@ -111,13 +142,21 @@ export async function bulkImport(actor: Actor, rows: unknown[], opts: { source?:
             source: r.source || opts.source || "import",
             website: r.website || null,
             tags: tags ?? [],
+            phone: r.companyPhone || null,
+            sharedEmail: r.sharedEmail && z.string().email().safeParse(r.sharedEmail.toLowerCase()).success ? r.sharedEmail.toLowerCase() : null,
+            linkedinUrl: r.companyLinkedinUrl || null,
+            teamSize: Number.isFinite(teamSize) ? teamSize : null,
+            platform: pick(PLATFORMS, r.platform),
+            outsourcingSignal: pick(OUTSOURCING_SIGNALS, r.outsourcingSignal) ?? "unknown",
+            isCompetitor: truthy(r.competitor),
           };
           if (existing && !existing.deletedAt) {
             // fill blanks only
             const patch: Record<string, unknown> = {};
             for (const [k, v] of Object.entries(fields)) {
               const cur = (existing as Record<string, unknown>)[k];
-              if ((cur === null || cur === "" || (Array.isArray(cur) && cur.length === 0)) && v !== null && !(Array.isArray(v) && v.length === 0)) patch[k] = v;
+              const blank = cur === null || cur === "" || (Array.isArray(cur) && cur.length === 0) || (k === "outsourcingSignal" && cur === "unknown") || (k === "isCompetitor" && cur === false);
+              if (blank && v !== null && v !== false && v !== "unknown" && !(Array.isArray(v) && v.length === 0)) patch[k] = v;
             }
             if (Object.keys(patch).length) {
               await tx.company.update({ where: { id: existing.id }, data: patch });
@@ -128,7 +167,7 @@ export async function bulkImport(actor: Actor, rows: unknown[], opts: { source?:
           } else {
             const company = existing
               ? await tx.company.update({ where: { id: existing.id }, data: { ...fields, deletedAt: null } })
-              : await tx.company.create({ data: { domain, ...fields } });
+              : await tx.company.create({ data: { domain, ...fields } as Prisma.CompanyUncheckedCreateInput });
             await logActivity(tx, actor, "import", "company", company.id, null, company);
             if (createDeals) {
               const deal = await tx.deal.create({ data: { companyId: company.id, title: company.name, stage: "new" } });
@@ -137,7 +176,7 @@ export async function bulkImport(actor: Actor, rows: unknown[], opts: { source?:
             companyId = company.id;
             result.companiesCreated++;
           }
-          seenDomains.set(domain, companyId);
+          seenDomains.set(key, companyId);
         } else {
           result.companiesMatched++;
         }
@@ -153,6 +192,9 @@ export async function bulkImport(actor: Actor, rows: unknown[], opts: { source?:
             linkedinUrl: r.linkedinUrl || null,
             customLine: r.customLine || null,
             city: r.city || null,
+            phone: r.phone || null,
+            emailSource: pick(EMAIL_SOURCES, r.emailSource),
+            isDecisionMaker: truthy(r.decisionMaker),
           };
           let revived: string | null = null;
           if (email) {

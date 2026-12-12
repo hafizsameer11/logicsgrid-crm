@@ -57,3 +57,16 @@ export function fmtInZone(d: string | Date | null | undefined, tz: string, withD
 export const CLASS_LABEL: Record<string, string> = {
   interested: "Interested", not_now: "Not now", not_interested: "Not interested", unsubscribe: "Unsubscribe", out_of_office: "Out of office", bounce: "Bounce", other: "Unclassified",
 };
+
+/** A same-site path to return to after signing in; anything else falls back to "/". */
+export function safeNext(next: string | null | undefined) {
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return "/";
+  return next;
+}
+
+export const PLATFORM_LABEL: Record<string, string> = {
+  wordpress: "WordPress", webflow: "Webflow", shopify: "Shopify", wix: "Wix", squarespace: "Squarespace", framer: "Framer", custom: "Custom build", other: "Other",
+};
+export const OUTSOURCING_LABEL: Record<string, string> = { unknown: "Unknown", likely: "Likely outsources", in_house: "Builds in-house", says_no: "Said no" };
+export const RESEARCH_LABEL: Record<string, string> = { not_started: "Not started", in_progress: "In progress", done: "Done" };
+export const EMAIL_SOURCE_LABEL: Record<string, string> = { apollo: "Apollo", website: "Website", guessed: "Guessed", linkedin: "LinkedIn", referral: "Referral", other: "Other" };

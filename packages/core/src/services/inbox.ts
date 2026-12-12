@@ -6,6 +6,7 @@ import { AppError, notFound } from "../errors";
 import { logActivity } from "../activity";
 import { fetchNewMessages } from "../email/imap";
 import { mailboxCredentials } from "./mailboxes";
+import { markContactUndeliverable } from "./bounces";
 import { stopContactEnrollments } from "./sequences";
 
 export const CLASSIFICATIONS = ["interested", "not_now", "not_interested", "unsubscribe", "out_of_office", "bounce", "other"] as const;
@@ -124,9 +125,7 @@ export async function processInbound(mailboxId: string, m: InboundMail) {
       },
     });
     if (bounce) {
-      await tx.contact.update({ where: { id: contactId }, data: { emailStatus: "bounced" } });
-      await stopContactEnrollments(tx, contactId, "bounced", "Address bounced");
-      await logActivity(tx, syncer, "bounce", "contact", contactId, { emailStatus: contact.emailStatus }, { emailStatus: "bounced", messageId: msg.id });
+      await markContactUndeliverable(tx, syncer, contactId, { reason: "Address bounced (bounce message received)" });
       return msg;
     }
     await logActivity(tx, syncer, "receive", "message", msg.id, null, { from: m.from, subject: m.subject, classification, contactId });
@@ -287,6 +286,11 @@ export async function classifyReply(actor: Actor, messageId: string, classificat
     await logActivity(tx, actor, "classify", "message", messageId, { classification: m.classification }, { classification: c });
     // unsubscribe intent is honoured whoever tags it
     if (c === "unsubscribe" && m.contactId && m.classification !== "unsubscribe") await applyClassificationEffects(tx, m.contactId, "unsubscribe", m.subject);
+    // a reply tagged as a bounce by hand: the address is dead, so stop everything to it
+    if (c === "bounce" && m.contactId && m.classification !== "bounce") {
+      await tx.message.update({ where: { id: messageId }, data: { isBounce: true } });
+      await markContactUndeliverable(tx, actor, m.contactId, { reason: `Marked as a bounce by ${actor.name}` });
+    }
     return after;
   });
 }
