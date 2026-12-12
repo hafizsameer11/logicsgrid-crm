@@ -29,9 +29,10 @@ export async function listContacts(actor: Actor, params: LeadSearch) {
   if (p.segment) company.segment = { equals: p.segment, mode: "insensitive" };
   if (p.country) company.country = { equals: p.country, mode: "insensitive" };
   if (p.minFit !== undefined) company.fitScore = { gte: p.minFit };
+  if (p.unscored) company.fitScore = null;
   if (p.tag) company.tags = { has: p.tag };
   if (p.stage) company.deals = { some: { deletedAt: null, stage: p.stage } };
-  if (p.segment || p.country || p.minFit !== undefined || p.tag || p.stage) where.company = company;
+  if (p.segment || p.country || p.minFit !== undefined || p.unscored || p.tag || p.stage) where.company = company;
 
   const [items, total] = await Promise.all([
     prisma.contact.findMany({

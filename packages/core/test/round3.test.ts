@@ -4,7 +4,7 @@ import { prisma } from "../src/db";
 import { reset, makeUsers } from "./helpers";
 import { createLead } from "../src/services/leads";
 import { createContact, updateContact } from "../src/services/contacts";
-import { updateCompany } from "../src/services/companies";
+import { listCompanies, setFitScores, updateCompany } from "../src/services/companies";
 import { approveDraft, createDraft, sendTestToSelf, submitDraft, updateDraft } from "../src/services/emails";
 import { createMailbox } from "../src/services/mailboxes";
 import { dispatchDue } from "../src/services/sending";
@@ -226,5 +226,28 @@ describe("OAuth for the MCP server", () => {
     const reg = await registerClient({ redirect_uris: ["https://claude.ai/cb"] });
     await expect(validateAuthorizeRequest({ client_id: reg.client_id, redirect_uri: "https://evil.example/cb", response_type: "code", code_challenge: "x", code_challenge_method: "S256" })).rejects.toThrow(/redirect/);
     await expect(registerClient({ redirect_uris: ["http://evil.example/cb"] })).rejects.toThrow();
+  });
+});
+
+describe("fit scores", () => {
+  it("Claude sets fit scores in bulk by id or domain, and can find unscored companies", async () => {
+    const a = await createLead(u.adminA, { company: { name: "Alpha", domain: "alpha.example" } });
+    await createLead(u.adminA, { company: { name: "Beta", domain: "beta.example" } });
+    await createLead(u.adminA, { company: { name: "Gamma", domain: "gamma.example" } });
+    expect((await listCompanies(u.claudeA, { unscored: true } as never)).total).toBe(3);
+
+    const r = await setFitScores(u.claudeA, [
+      { companyId: a.company.id, fitScore: 82, reason: "WordPress agency, 12 people" },
+      { domain: "https://www.beta.example/", fitScore: 40 },
+      { domain: "nope.example", fitScore: 50 },
+    ]);
+    expect(r).toEqual({ updated: 2, unchanged: 0, notFound: ["nope.example"] });
+    expect((await listCompanies(u.claudeA, { unscored: true } as never)).total).toBe(1);
+    const list = await listCompanies(u.claudeA, {} as never);
+    expect(list.items.map((c) => c.name)).toEqual(["Alpha", "Beta", "Gamma"]);
+    const log = await prisma.activityLog.findFirst({ where: { entityId: a.company.id, action: "update" } });
+    expect(JSON.stringify(log)).toContain("WordPress agency");
+    expect((await setFitScores(u.claudeA, [{ companyId: a.company.id, fitScore: 82 }])).unchanged).toBe(1);
+    await expect(setFitScores(u.claudeA, [{ fitScore: 10 }])).rejects.toThrow();
   });
 });

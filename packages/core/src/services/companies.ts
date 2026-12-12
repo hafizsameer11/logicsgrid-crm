@@ -3,7 +3,8 @@ import { prisma } from "../db";
 import { type Actor, requireScope } from "../actor";
 import { AppError, notFound } from "../errors";
 import { logActivity } from "../activity";
-import { companyInput, companyUpdate, leadSearch, type LeadSearch } from "../validation";
+import { z } from "zod";
+import { companyInput, companyUpdate, leadSearch, normalizeDomain, type LeadSearch } from "../validation";
 import { requestApproval } from "./approvals";
 
 export async function listCompanies(actor: Actor, params: LeadSearch) {
@@ -20,6 +21,7 @@ export async function listCompanies(actor: Actor, params: LeadSearch) {
   if (p.segment) where.segment = { equals: p.segment, mode: "insensitive" };
   if (p.country) where.country = { equals: p.country, mode: "insensitive" };
   if (p.minFit !== undefined) where.fitScore = { gte: p.minFit };
+  if (p.unscored) where.fitScore = null;
   if (p.tag) where.tags = { has: p.tag };
   if (p.stage) where.deals = { some: { deletedAt: null, stage: p.stage } };
   if (p.researchStatus) where.researchStatus = p.researchStatus;
@@ -105,6 +107,50 @@ export async function updateCompany(actor: Actor, id: string, input: unknown) {
     await logActivity(tx, actor, "update", "company", id, before, after);
     return after;
   });
+}
+
+const fitScoreItems = z
+  .array(
+    z
+      .object({
+        companyId: z.string().optional(),
+        domain: z.string().optional(),
+        fitScore: z.coerce.number().int().min(0).max(100).nullable(),
+        reason: z.string().max(500).optional(),
+      })
+      .refine((i) => i.companyId || i.domain, "Give companyId or domain"),
+  )
+  .min(1)
+  .max(500);
+
+/**
+ * Set fit scores on many companies at once (by id or domain). Each change is logged,
+ * with the reason when given. Unknown companies are reported, not fatal.
+ */
+export async function setFitScores(actor: Actor, input: unknown) {
+  requireScope(actor, "write");
+  const items = fitScoreItems.parse(input);
+  const result = { updated: 0, unchanged: 0, notFound: [] as string[] };
+  for (const item of items) {
+    const domain = item.domain ? normalizeDomain(item.domain) : undefined;
+    const before = await prisma.company.findFirst({
+      where: { deletedAt: null, ...(item.companyId ? { id: item.companyId } : { domain }) },
+    });
+    if (!before) {
+      result.notFound.push(item.companyId ?? item.domain!);
+      continue;
+    }
+    if (before.fitScore === item.fitScore) {
+      result.unchanged++;
+      continue;
+    }
+    await prisma.$transaction(async (tx) => {
+      const after = await tx.company.update({ where: { id: before.id }, data: { fitScore: item.fitScore } });
+      await logActivity(tx, actor, "update", "company", before.id, { fitScore: before.fitScore }, { fitScore: after.fitScore, ...(item.reason ? { reason: item.reason } : {}) });
+    });
+    result.updated++;
+  }
+  return result;
 }
 
 /** Admins delete (soft) directly; Claude and members get an approval request instead. */

@@ -73,6 +73,7 @@ export const tools: ToolDef[] = [
       country: z.string().optional(),
       stage: stage.optional(),
       minFit: z.number().int().optional(),
+      unscored: z.boolean().optional().describe("Only companies with no fit score yet"),
       emailStatus: emailStatus.optional(),
       tag: z.string().optional(),
       researchStatus: z.enum(core.RESEARCH_STATUSES).optional(),
@@ -161,6 +162,25 @@ export const tools: ToolDef[] = [
       if (!Object.keys(out).length) throw new core.AppError("bad_request", "Pass companyId+company and/or contactId+contact");
       return out;
     },
+  },
+  {
+    name: "set_fit_scores",
+    description:
+      "Set the fit score (0-100, or null to clear) on up to 500 existing companies in one call, matched by companyId or domain. Use it to score leads after research; search_leads can then sort by fitScore. Optional reason is kept in the activity log. Returns updated, unchanged and notFound.",
+    input: {
+      items: z
+        .array(
+          z.object({
+            companyId: z.string().optional(),
+            domain: z.string().optional(),
+            fitScore: z.number().int().min(0).max(100).nullable(),
+            reason: z.string().max(500).optional(),
+          }),
+        )
+        .min(1)
+        .max(500),
+    },
+    run: (actor, a) => core.setFitScores(actor, a.items),
   },
   {
     name: "bulk_import",

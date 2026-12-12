@@ -221,6 +221,7 @@ export function FilterBar({ facets, values, showStage = true }: { facets: { segm
         <option value="80">Fit 80+</option>
         <option value="60">Fit 60+</option>
         <option value="40">Fit 40+</option>
+        <option value="none">No fit score yet</option>
       </select>
       <select name="emailStatus" defaultValue={values.emailStatus ?? ""} className="h-9 cursor-pointer rounded-md border border-border bg-surface px-2.5 text-[13px] shadow-[0_1px_2px_rgba(16,16,24,0.04)] hover:border-border-strong focus:outline-none">
         <option value="">Any email status</option>

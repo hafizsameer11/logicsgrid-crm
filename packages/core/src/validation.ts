@@ -134,6 +134,8 @@ export const leadSearch = z.object({
   country: z.string().optional(),
   stage: z.enum(STAGES).optional(),
   minFit: z.coerce.number().int().optional(),
+  /** only companies with no fit score yet */
+  unscored: z.preprocess((v) => v === "true" || v === "1" || v === true, z.boolean()).optional(),
   emailStatus: z.enum(EMAIL_STATUSES).optional(),
   tag: z.string().optional(),
   researchStatus: z.enum(RESEARCH_STATUSES).optional(),

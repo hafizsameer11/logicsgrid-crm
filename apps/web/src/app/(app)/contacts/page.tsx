@@ -13,7 +13,7 @@ export default async function Contacts({ searchParams }: { searchParams: Promise
   const limit = 50;
   const offset = Number(sp.offset ?? 0) || 0;
   const [data, facets] = await Promise.all([
-    listContacts(actor, { q: sp.q, segment: sp.segment, country: sp.country, stage: (sp.stage || undefined) as never, minFit: sp.minFit ? Number(sp.minFit) : undefined, emailStatus: (sp.emailStatus || undefined) as never, limit, offset }),
+    listContacts(actor, { q: sp.q, segment: sp.segment, country: sp.country, stage: (sp.stage || undefined) as never, minFit: sp.minFit && sp.minFit !== "none" ? Number(sp.minFit) : undefined, unscored: sp.minFit === "none" || undefined, emailStatus: (sp.emailStatus || undefined) as never, limit, offset }),
     distinctValues(actor),
   ]);
   return (
