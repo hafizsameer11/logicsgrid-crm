@@ -1,0 +1,508 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  admin
+  member
+  claude
+}
+
+enum ActorType {
+  user
+  claude
+}
+
+enum DealStage {
+  new
+  researched
+  contacted
+  replied
+  meeting
+  proposal
+  won
+  lost
+}
+
+enum EmailStatus {
+  unverified
+  valid
+  risky
+  bounced
+}
+
+enum DraftStatus {
+  draft
+  pending_approval
+  approved
+  scheduled
+  sending
+  sent
+  failed
+  rejected
+}
+
+enum EditorMode {
+  rich
+  plain
+}
+
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+}
+
+enum MessageDirection {
+  outbound
+  inbound
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String
+  passwordHash  String
+  role          Role      @default(member)
+  totpSecretEnc String?
+  totpEnabled   Boolean   @default(false)
+  disabledAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  sessions Session[]
+  apiKeys  ApiKey[]  @relation("ApiKeyCreator")
+
+  @@map("users")
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// false until the TOTP step is passed (for users with 2FA on)
+  verified   Boolean  @default(false)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  userAgent  String?
+  ip         String?
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model ApiKey {
+  id          String    @id @default(cuid())
+  name        String
+  prefix      String    @unique
+  keyHash     String    @unique
+  /// read | write | send
+  scopes      String[]
+  role        Role      @default(claude)
+  createdById String
+  createdBy   User      @relation("ApiKeyCreator", fields: [createdById], references: [id])
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@map("api_keys")
+}
+
+model Company {
+  id        String    @id @default(cuid())
+  name      String
+  domain    String    @unique
+  segment   String?
+  country   String?
+  city      String?
+  size      String?
+  fitScore  Int?      @map("fit_score")
+  status    String    @default("active")
+  source    String?
+  website   String?
+  tags      String[]  @default([])
+  deletedAt DateTime? @map("deleted_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  contacts Contact[]
+  deals    Deal[]
+  notes    Note[]
+  tasks    Task[]
+
+  @@index([segment])
+  @@index([country])
+  @@map("companies")
+}
+
+model Contact {
+  id             String      @id @default(cuid())
+  companyId      String?     @map("company_id")
+  company        Company?    @relation(fields: [companyId], references: [id])
+  firstName      String?     @map("first_name")
+  lastName       String?     @map("last_name")
+  title          String?
+  email          String?     @unique
+  emailStatus    EmailStatus @default(unverified) @map("email_status")
+  linkedinUrl    String?     @map("linkedin_url")
+  linkedinStatus String?     @map("linkedin_status")
+  city           String?
+  timezone       String?
+  customLine     String?     @map("custom_line")
+  unsubscribed   Boolean     @default(false)
+  deletedAt      DateTime?   @map("deleted_at")
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  notes       Note[]
+  tasks       Task[]
+  emails      EmailDraft[]
+  messages    Message[]
+  enrollments Enrollment[]
+
+  @@index([companyId])
+  @@map("contacts")
+}
+
+model Deal {
+  id           String    @id @default(cuid())
+  companyId    String    @map("company_id")
+  company      Company   @relation(fields: [companyId], references: [id])
+  title        String
+  stage        DealStage @default(new)
+  value        Int?
+  currency     String    @default("GBP")
+  owner        String?
+  nextStep     String?   @map("next_step")
+  nextStepDate DateTime? @map("next_step_date")
+  position     Float     @default(0)
+  deletedAt    DateTime? @map("deleted_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  notes Note[]
+  tasks Task[]
+
+  @@index([stage])
+  @@index([companyId])
+  @@map("deals")
+}
+
+model Task {
+  id        String    @id @default(cuid())
+  text      String
+  dueAt     DateTime? @map("due_at")
+  done      Boolean   @default(false)
+  contactId String?   @map("contact_id")
+  contact   Contact?  @relation(fields: [contactId], references: [id])
+  dealId    String?   @map("deal_id")
+  deal      Deal?     @relation(fields: [dealId], references: [id])
+  companyId String?   @map("company_id")
+  company   Company?  @relation(fields: [companyId], references: [id])
+  createdBy String?   @map("created_by")
+  deletedAt DateTime? @map("deleted_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@map("tasks")
+}
+
+model Note {
+  id        String    @id @default(cuid())
+  text      String
+  contactId String?   @map("contact_id")
+  contact   Contact?  @relation(fields: [contactId], references: [id])
+  dealId    String?   @map("deal_id")
+  deal      Deal?     @relation(fields: [dealId], references: [id])
+  companyId String?   @map("company_id")
+  company   Company?  @relation(fields: [companyId], references: [id])
+  actor     ActorType @default(user)
+  createdBy String?   @map("created_by")
+  deletedAt DateTime? @map("deleted_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@map("notes")
+}
+
+model Mailbox {
+  id              String    @id @default(cuid())
+  address         String    @unique
+  fromName        String?   @map("from_name")
+  smtpHost        String    @default("smtp.hostinger.com") @map("smtp_host")
+  smtpPort        Int       @default(465) @map("smtp_port")
+  smtpSecure      Boolean   @default(true) @map("smtp_secure")
+  imapHost        String    @default("imap.hostinger.com") @map("imap_host")
+  imapPort        Int       @default(993) @map("imap_port")
+  username        String
+  passwordEnc     String    @map("password_enc")
+  signatureHtml   String    @default("") @map("signature_html")
+  dailyCap        Int       @default(30) @map("daily_cap")
+  warmupDay       Int       @default(0) @map("warmup_day")
+  // warm-up ramp: cap starts at warmupStartCap and grows by warmupIncrement per sending day until dailyCap
+  warmupEnabled   Boolean   @default(true) @map("warmup_enabled")
+  warmupStartCap  Int       @default(5) @map("warmup_start_cap")
+  warmupIncrement Int       @default(2) @map("warmup_increment")
+  warmupStartedAt DateTime? @map("warmup_started_at")
+  // sending window in the mailbox's own time zone
+  timezone        String    @default("Europe/London")
+  windowStart  String   @default("00:00") @map("window_start")
+  windowEnd    String   @default("23:59") @map("window_end")
+  sendDays     Int[]    @default([1, 2, 3, 4, 5, 6, 7]) @map("send_days")
+  minGapMinutes   Int       @default(4) @map("min_gap_minutes")
+  maxGapMinutes   Int       @default(9) @map("max_gap_minutes")
+  paused          Boolean   @default(false)
+  health          String    @default("unknown")
+  lastError       String?   @map("last_error")
+  lastCheckedAt   DateTime? @map("last_checked_at")
+  imapLastUid     Int       @default(0) @map("imap_last_uid")
+  imapSyncedAt    DateTime? @map("imap_synced_at")
+  active          Boolean   @default(true)
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  emails      EmailDraft[]
+  messages    Message[]
+  enrollments Enrollment[]
+
+  @@map("mailboxes")
+}
+
+model Sequence {
+  id             String         @id @default(cuid())
+  name           String
+  description    String?
+  mailboxId      String?        @map("mailbox_id")
+  // steps after the first are generated this many hours before they are due, so there is time to approve them
+  draftLeadHours Int            @default(24) @map("draft_lead_hours")
+  stopOnReply    Boolean        @default(true) @map("stop_on_reply")
+  status         String         @default("active")
+  deletedAt      DateTime?      @map("deleted_at")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @default(now()) @updatedAt @map("updated_at")
+  steps          SequenceStep[]
+  enrollments    Enrollment[]
+
+  @@map("sequences")
+}
+
+model SequenceStep {
+  id           String     @id @default(cuid())
+  sequenceId   String     @map("sequence_id")
+  sequence     Sequence   @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+  stepNo       Int        @map("step_no")
+  delayDays    Int        @map("delay_days")
+  // optional preferred send time (HH:MM) in the recipient's time zone
+  sendTime     String?    @map("send_time")
+  subject      String
+  bodyTemplate String     @map("body_template")
+  mode         EditorMode @default(plain)
+  // threaded follow-ups reuse the previous subject with "Re:" and reply in the same thread
+  threaded     Boolean    @default(true)
+
+  @@unique([sequenceId, stepNo])
+  @@map("sequence_steps")
+}
+
+model Enrollment {
+  id          String    @id @default(cuid())
+  contactId   String    @map("contact_id")
+  contact     Contact   @relation(fields: [contactId], references: [id])
+  sequenceId  String    @map("sequence_id")
+  sequence    Sequence  @relation(fields: [sequenceId], references: [id])
+  mailboxId   String?   @map("mailbox_id")
+  mailbox     Mailbox?  @relation(fields: [mailboxId], references: [id])
+  currentStep Int       @default(1) @map("current_step")
+  // active | paused | completed | replied | bounced | unsubscribed | stopped
+  status      String    @default("active")
+  nextSendAt  DateTime? @map("next_send_at")
+  stopReason  String?   @map("stop_reason")
+  enrolledBy  String?   @map("enrolled_by")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  emails EmailDraft[]
+
+  @@unique([contactId, sequenceId])
+  @@index([status, nextSendAt])
+  @@map("enrollments")
+}
+
+model Template {
+  id        String     @id @default(cuid())
+  name      String
+  kind      String     @default("email") // email | snippet
+  subject   String     @default("")
+  bodyHtml  String     @map("body_html")
+  mode      EditorMode @default(rich)
+  version   Int        @default(1)
+  deletedAt DateTime?  @map("deleted_at")
+  createdAt DateTime   @default(now()) @map("created_at")
+  updatedAt DateTime   @updatedAt @map("updated_at")
+
+  versions TemplateVersion[]
+  drafts   EmailDraft[]
+
+  @@map("templates")
+}
+
+model TemplateVersion {
+  id         String   @id @default(cuid())
+  templateId String   @map("template_id")
+  template   Template @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  version    Int
+  subject    String
+  bodyHtml   String   @map("body_html")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([templateId, version])
+  @@map("template_versions")
+}
+
+/// An email being written. Lifecycle: draft -> pending_approval -> approved -> scheduled -> sent,
+/// or rejected (with comment) and back to draft when the author edits it.
+model EmailDraft {
+  id               String      @id @default(cuid())
+  contactId        String      @map("contact_id")
+  contact          Contact     @relation(fields: [contactId], references: [id])
+  mailboxId        String?     @map("mailbox_id")
+  mailbox          Mailbox?    @relation(fields: [mailboxId], references: [id])
+  templateId       String?     @map("template_id")
+  template         Template?   @relation(fields: [templateId], references: [id])
+  templateVersion  Int?        @map("template_version")
+  subject          String
+  bodyHtml         String      @map("body_html")
+  mode             EditorMode  @default(rich)
+  isCold           Boolean     @default(true) @map("is_cold")
+  status           DraftStatus @default(draft)
+  authorType       ActorType   @map("author_type")
+  authorId         String?     @map("author_id")
+  authorName       String      @map("author_name")
+  rejectionComment String?     @map("rejection_comment")
+  checks           Json?
+  scheduledAt      DateTime?   @map("scheduled_at")
+  approvedAt       DateTime?   @map("approved_at")
+  approvedById     String?     @map("approved_by_id")
+  sentAt           DateTime?   @map("sent_at")
+  // "slot": next allowed time; "exact": send at scheduledAt (still inside quiet-hour and cap rules)
+  scheduleMode     String      @default("slot") @map("schedule_mode")
+  enrollmentId     String?     @map("enrollment_id")
+  enrollment       Enrollment? @relation(fields: [enrollmentId], references: [id])
+  stepNo           Int?        @map("step_no")
+  attempts         Int         @default(0)
+  lastError        String?     @map("last_error")
+  messageId        String?     @map("message_id")
+  inReplyToId      String?     @map("in_reply_to_id")
+  inReplyTo        Message?    @relation("DraftReply", fields: [inReplyToId], references: [id])
+  deletedAt        DateTime?   @map("deleted_at")
+  createdAt        DateTime    @default(now()) @map("created_at")
+  updatedAt        DateTime    @updatedAt @map("updated_at")
+
+  versions EmailVersion[]
+
+  @@index([status])
+  @@index([status, scheduledAt])
+  @@index([mailboxId, scheduledAt])
+  @@map("email_drafts")
+}
+
+model EmailVersion {
+  id        String     @id @default(cuid())
+  draftId   String     @map("draft_id")
+  draft     EmailDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
+  version   Int
+  subject   String
+  bodyHtml  String     @map("body_html")
+  event     String // created | edited | submitted | approved | rejected | scheduled
+  actorType ActorType  @map("actor_type")
+  actorId   String?    @map("actor_id")
+  actorName String     @map("actor_name")
+  comment   String?
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  @@index([draftId])
+  @@map("email_versions")
+}
+
+model Message {
+  id              String           @id @default(cuid())
+  contactId       String?          @map("contact_id")
+  contact         Contact?         @relation(fields: [contactId], references: [id])
+  mailboxId       String?          @map("mailbox_id")
+  mailbox         Mailbox?         @relation(fields: [mailboxId], references: [id])
+  direction       MessageDirection
+  subject         String
+  bodyHtml        String?          @map("body_html")
+  bodyText        String?          @map("body_text")
+  messageIdHeader String?          @unique @map("message_id_header")
+  references      String?
+  threadId        String?          @map("thread_id")
+  classification  String?
+  classifiedBy    String?          @map("classified_by")
+  fromAddress     String?          @map("from_address")
+  toAddress       String?          @map("to_address")
+  inReplyTo       String?          @map("in_reply_to")
+  isBounce        Boolean          @default(false) @map("is_bounce")
+  readAt          DateTime?        @map("read_at")
+  imapUid         Int?             @map("imap_uid")
+  sentAt          DateTime?        @map("sent_at")
+  createdAt       DateTime         @default(now()) @map("created_at")
+
+  replyDrafts EmailDraft[] @relation("DraftReply")
+
+  @@index([contactId])
+  @@index([threadId])
+  @@index([direction, createdAt])
+  @@map("messages")
+}
+
+model ActivityLog {
+  id        String    @id @default(cuid())
+  actor     ActorType
+  actorId   String?   @map("actor_id")
+  actorName String    @map("actor_name")
+  action    String
+  entity    String
+  entityId  String?   @map("entity_id")
+  before    Json?
+  after     Json?
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([entity, entityId])
+  @@index([actor])
+  @@index([createdAt])
+  @@map("activity_log")
+}
+
+model Approval {
+  id            String         @id @default(cuid())
+  requestedBy   ActorType      @map("requested_by")
+  requesterId   String?        @map("requester_id")
+  requesterName String         @map("requester_name")
+  /// send_email | enroll_in_sequence | delete_records
+  action        String
+  payload       Json
+  status        ApprovalStatus @default(pending)
+  decidedById   String?        @map("decided_by_id")
+  decidedAt     DateTime?      @map("decided_at")
+  comment       String?
+  result        Json?
+  createdAt     DateTime       @default(now()) @map("created_at")
+
+  @@index([status])
+  @@map("approvals")
+}
+
+/// Single-row business settings (business address, unsubscribe line).
+model Setting {
+  key   String @id
+  value String
+
+  @@map("settings")
+}

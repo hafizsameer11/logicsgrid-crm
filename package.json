@@ -1,0 +1,20 @@
+{
+  "name": "logicsgrid-crm",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @crm/web --filter @crm/mcp --filter @crm/worker dev",
+    "dev:worker": "pnpm --filter @crm/worker dev",
+    "dev:web": "pnpm --filter @crm/web dev",
+    "dev:mcp": "pnpm --filter @crm/mcp dev",
+    "build": "pnpm -r build",
+    "db:migrate": "pnpm --filter @crm/core db:migrate",
+    "db:deploy": "pnpm --filter @crm/core db:deploy",
+    "db:seed": "pnpm --filter @crm/core db:seed",
+    "db:studio": "pnpm --filter @crm/core db:studio",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "create-admin": "pnpm --filter @crm/core create-admin"
+  }
+}

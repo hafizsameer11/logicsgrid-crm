@@ -1,0 +1,76 @@
+# Production on one VPS: docker compose up -d --build
+# Set the values in .env first (see .env.example and README).
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-crm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-logicsgrid_crm}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-crm}"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+
+  migrate:
+    build: .
+    command: ["pnpm", "--filter", "@crm/core", "db:deploy"]
+    env_file: .env
+    environment: &dbenv
+      DATABASE_URL: postgresql://${POSTGRES_USER:-crm}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-logicsgrid_crm}
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  web:
+    build: .
+    restart: unless-stopped
+    command: ["pnpm", "--filter", "@crm/web", "start"]
+    env_file: .env
+    environment: *dbenv
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  mcp:
+    build: .
+    restart: unless-stopped
+    command: ["pnpm", "--filter", "@crm/mcp", "start"]
+    env_file: .env
+    environment: *dbenv
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    build: .
+    restart: unless-stopped
+    command: ["pnpm", "--filter", "@crm/worker", "start"]
+    env_file: .env
+    environment: *dbenv
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      CRM_DOMAIN: ${CRM_DOMAIN:?set CRM_DOMAIN in .env}
+      MCP_DOMAIN: ${MCP_DOMAIN:?set MCP_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on: [web, mcp]
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:

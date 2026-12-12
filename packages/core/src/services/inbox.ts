@@ -1,0 +1,297 @@
+import type { ParsedMail } from "mailparser";
+import { z } from "zod";
+import { prisma } from "../db";
+import { type Actor, requireScope, systemActor } from "../actor";
+import { AppError, notFound } from "../errors";
+import { logActivity } from "../activity";
+import { fetchNewMessages } from "../email/imap";
+import { mailboxCredentials } from "./mailboxes";
+import { stopContactEnrollments } from "./sequences";
+
+export const CLASSIFICATIONS = ["interested", "not_now", "not_interested", "unsubscribe", "out_of_office", "bounce", "other"] as const;
+export type Classification = (typeof CLASSIFICATIONS)[number];
+
+const syncer: Actor = { ...systemActor, name: "Inbox sync" };
+
+export interface InboundMail {
+  messageId?: string | null;
+  inReplyTo?: string | null;
+  references?: string[];
+  from: string;
+  to?: string | null;
+  subject: string;
+  text: string;
+  html?: string | null;
+  date?: Date | null;
+  autoSubmitted?: string | null;
+  uid?: number;
+}
+
+export function fromParsed(p: ParsedMail, uid?: number): InboundMail {
+  const refs = Array.isArray(p.references) ? p.references : p.references ? p.references.split(/\s+/) : [];
+  const auto = p.headers.get("auto-submitted");
+  const to = Array.isArray(p.to) ? p.to[0] : p.to;
+  return {
+    messageId: p.messageId ?? null,
+    inReplyTo: p.inReplyTo ?? null,
+    references: refs,
+    from: p.from?.value[0]?.address?.toLowerCase() ?? "",
+    to: to?.value[0]?.address?.toLowerCase() ?? null,
+    subject: p.subject ?? "(no subject)",
+    text: p.text ?? "",
+    html: typeof p.html === "string" ? p.html : null,
+    date: p.date ?? null,
+    autoSubmitted: typeof auto === "string" ? auto : null,
+    uid,
+  };
+}
+
+/** Only the new part of a reply, without the quoted thread below it. */
+export function stripQuoted(text: string) {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  for (const l of lines) {
+    if (/^On .+wrote:\s*$/.test(l) || /^-{2,}\s*Original Message/i.test(l) || /^From: .+/.test(l) && out.length > 0) break;
+    if (/^>/.test(l)) continue;
+    out.push(l);
+  }
+  return out.join("\n").trim();
+}
+
+export function isBounce(m: Pick<InboundMail, "from" | "subject">) {
+  return /mailer-daemon|postmaster/i.test(m.from) || /undeliver|delivery status notification|failure notice|returned mail|delivery has failed|mail delivery failed/i.test(m.subject);
+}
+
+/** Rule-based first pass. People and Claude can change it with classify_reply. */
+export function classify(m: Pick<InboundMail, "from" | "subject" | "text" | "autoSubmitted">): Classification {
+  if (isBounce(m)) return "bounce";
+  const body = stripQuoted(m.text).slice(0, 2000);
+  const all = `${m.subject}\n${body}`;
+  if ((m.autoSubmitted && m.autoSubmitted !== "no") || /out of (the )?office|automatic reply|auto.?reply|on (annual )?leave|away from (my )?(desk|email)|vacation/i.test(all)) return "out_of_office";
+  if (/unsubscribe|remove me|take me off|stop (emailing|contacting)|do not (contact|email)|don'?t (contact|email) me/i.test(all)) return "unsubscribe";
+  if (/not interested|no thanks|no thank you|we'?re (good|all set)|not a fit|we do (this|it) in.?house|not for us/i.test(body)) return "not_interested";
+  if (/not (right )?now|maybe later|next (quarter|year|month)|(reach|check) (back|in) (in|later|next)|not at the moment|no budget|circle back|bad timing/i.test(body)) return "not_now";
+  if (/interested|sounds (good|great)|let'?s (chat|talk|speak)|book a|(a|quick) call|meeting|tell me more|send (it|them|those|over)|happy to|keen|would love|yes[,.! ]/i.test(body)) return "interested";
+  return "other";
+}
+
+function bounceRecipient(text: string): string | null {
+  const m = /(?:Final|Original)-Recipient:\s*rfc822;\s*<?([^\s>]+@[^\s>]+)>?/i.exec(text);
+  if (m) return m[1]!.toLowerCase();
+  return null;
+}
+
+/** Store one incoming email and apply its effects. Returns null when it isn't from a lead (ignored). */
+export async function processInbound(mailboxId: string, m: InboundMail) {
+  const messageIdHeader = m.messageId || `<imap-${mailboxId}-${m.uid ?? Date.now()}@local>`;
+  if (await prisma.message.findUnique({ where: { messageIdHeader } })) return null;
+
+  const refs = [m.inReplyTo, ...(m.references ?? [])].filter((x): x is string => Boolean(x));
+  const original = refs.length
+    ? await prisma.message.findFirst({ where: { messageIdHeader: { in: refs }, direction: "outbound" }, orderBy: { createdAt: "desc" } })
+    : null;
+
+  const bounce = isBounce(m);
+  let contactId = original?.contactId ?? null;
+  if (!contactId) {
+    const addr = bounce ? bounceRecipient(m.text) : m.from;
+    if (addr) contactId = (await prisma.contact.findFirst({ where: { email: addr }, select: { id: true } }))?.id ?? null;
+  }
+  if (!contactId) return null; // not a lead: leave it in the mailbox, don't import
+
+  const classification = classify(m);
+  const contact = await prisma.contact.findUniqueOrThrow({ where: { id: contactId } });
+  return prisma.$transaction(async (tx) => {
+    const msg = await tx.message.create({
+      data: {
+        contactId,
+        mailboxId,
+        direction: "inbound",
+        subject: m.subject,
+        bodyText: m.text,
+        bodyHtml: m.html ?? null,
+        messageIdHeader,
+        inReplyTo: m.inReplyTo ?? null,
+        references: m.references?.join(" ") || null,
+        threadId: original?.threadId ?? original?.messageIdHeader ?? messageIdHeader,
+        classification,
+        classifiedBy: "rules",
+        fromAddress: m.from,
+        toAddress: m.to ?? null,
+        isBounce: bounce,
+        imapUid: m.uid ?? null,
+        sentAt: m.date ?? new Date(),
+      },
+    });
+    if (bounce) {
+      await tx.contact.update({ where: { id: contactId }, data: { emailStatus: "bounced" } });
+      await stopContactEnrollments(tx, contactId, "bounced", "Address bounced");
+      await logActivity(tx, syncer, "bounce", "contact", contactId, { emailStatus: contact.emailStatus }, { emailStatus: "bounced", messageId: msg.id });
+      return msg;
+    }
+    await logActivity(tx, syncer, "receive", "message", msg.id, null, { from: m.from, subject: m.subject, classification, contactId });
+    await applyClassificationEffects(tx, contactId, classification, m.subject);
+    return msg;
+  });
+}
+
+async function applyClassificationEffects(tx: Parameters<typeof stopContactEnrollments>[0], contactId: string, classification: Classification, subject: string) {
+  if (classification === "out_of_office" || classification === "bounce") return;
+  const contact = await tx.contact.findUniqueOrThrow({ where: { id: contactId } });
+  if (classification === "unsubscribe") {
+    if (!contact.unsubscribed) {
+      await tx.contact.update({ where: { id: contactId }, data: { unsubscribed: true } });
+      await tx.emailDraft.updateMany({
+        where: { contactId, status: { in: ["draft", "pending_approval", "approved", "scheduled"] } },
+        data: { status: "rejected", rejectionComment: "Contact asked to unsubscribe" },
+      });
+      await logActivity(tx, syncer, "unsubscribe", "contact", contactId, { unsubscribed: false }, { unsubscribed: true, reason: "reply" });
+    }
+    await stopContactEnrollments(tx, contactId, "unsubscribed", "Asked to unsubscribe");
+    return;
+  }
+  await stopContactEnrollments(tx, contactId, "replied", "Contact replied", true);
+  if (contact.companyId) {
+    await tx.deal.updateMany({ where: { companyId: contact.companyId, deletedAt: null, stage: { in: ["new", "researched", "contacted"] } }, data: { stage: "replied" } });
+  }
+  if (classification === "interested" || classification === "other") {
+    const name = [contact.firstName, contact.lastName].filter(Boolean).join(" ") || contact.email;
+    await tx.task.create({ data: { contactId, text: `Reply to ${name}: “${subject.slice(0, 80)}”`, dueAt: new Date(), createdBy: "Inbox sync" } });
+  }
+}
+
+/** Pull new mail for one mailbox. */
+export async function syncMailbox(mailboxId: string) {
+  const creds = await mailboxCredentials(mailboxId);
+  try {
+    const { messages, maxUid } = await fetchNewMessages(
+      { host: creds.imapHost, port: creds.imapPort, username: creds.username, password: creds.password },
+      creds.imapLastUid,
+    );
+    let imported = 0;
+    for (const f of messages) if (await processInbound(mailboxId, fromParsed(f.parsed, f.uid))) imported++;
+    await prisma.mailbox.update({ where: { id: mailboxId }, data: { imapLastUid: maxUid, imapSyncedAt: new Date() } });
+    return { mailboxId, fetched: messages.length, imported };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    await prisma.mailbox.update({ where: { id: mailboxId }, data: { lastError: `IMAP: ${msg}`, imapSyncedAt: new Date() } });
+    return { mailboxId, fetched: 0, imported: 0, error: msg };
+  }
+}
+
+export async function syncAllMailboxes() {
+  const list = await prisma.mailbox.findMany({ where: { active: true }, select: { id: true } });
+  const out = [];
+  for (const m of list) out.push(await syncMailbox(m.id));
+  return out;
+}
+
+export async function syncNow(actor: Actor) {
+  requireScope(actor, "read");
+  if (actor.type !== "user") throw new AppError("forbidden", "Only people can trigger a sync");
+  return syncAllMailboxes();
+}
+
+export const inboxQuery = z.object({
+  classification: z.enum(CLASSIFICATIONS).optional(),
+  unread: z.coerce.boolean().optional(),
+  contactId: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+export async function listInbox(actor: Actor, input: unknown = {}) {
+  requireScope(actor, "read");
+  const q = inboxQuery.parse(input);
+  const where = {
+    direction: "inbound" as const,
+    classification: q.classification,
+    contactId: q.contactId,
+    readAt: q.unread ? null : undefined,
+  };
+  const [total, rows, counts] = await Promise.all([
+    prisma.message.count({ where }),
+    prisma.message.findMany({
+      where,
+      orderBy: { sentAt: "desc" },
+      take: q.limit,
+      skip: q.offset,
+      include: { contact: { include: { company: true } }, mailbox: { select: { address: true } } },
+    }),
+    prisma.message.groupBy({ by: ["classification"], where: { direction: "inbound" }, _count: true }),
+  ]);
+  return {
+    total,
+    counts: Object.fromEntries(counts.map((c) => [c.classification ?? "other", c._count])),
+    unread: await prisma.message.count({ where: { direction: "inbound", readAt: null } }),
+    messages: rows.map((m) => ({
+      id: m.id,
+      subject: m.subject,
+      snippet: stripQuoted(m.bodyText ?? "").replace(/\s+/g, " ").slice(0, 180),
+      from: m.fromAddress,
+      classification: m.classification,
+      classifiedBy: m.classifiedBy,
+      isBounce: m.isBounce,
+      read: Boolean(m.readAt),
+      receivedAt: m.sentAt ?? m.createdAt,
+      threadId: m.threadId,
+      mailbox: m.mailbox?.address ?? null,
+      contact: m.contact ? { id: m.contact.id, name: [m.contact.firstName, m.contact.lastName].filter(Boolean).join(" ") || m.contact.email, company: m.contact.company?.name ?? null } : null,
+    })),
+  };
+}
+
+export async function getThread(actor: Actor, messageId: string) {
+  requireScope(actor, "read");
+  const m = await prisma.message.findUnique({ where: { id: messageId } });
+  if (!m) notFound("Message");
+  const thread = await prisma.message.findMany({
+    where: m.threadId ? { threadId: m.threadId } : { id: m.id },
+    orderBy: { sentAt: "asc" },
+    include: { mailbox: { select: { id: true, address: true } } },
+  });
+  const contact = m.contactId ? await prisma.contact.findUnique({ where: { id: m.contactId }, include: { company: true } }) : null;
+  const replies = await prisma.emailDraft.findMany({
+    where: { inReplyToId: { in: thread.map((t) => t.id) }, deletedAt: null, status: { not: "sent" } },
+    select: { id: true, status: true, subject: true, updatedAt: true },
+  });
+  if (actor.type === "user" && !m.readAt && m.direction === "inbound") {
+    await prisma.message.updateMany({ where: { threadId: m.threadId ?? undefined, id: m.threadId ? undefined : m.id, direction: "inbound", readAt: null }, data: { readAt: new Date() } });
+  }
+  return {
+    contact,
+    messages: thread.map((t) => ({
+      id: t.id,
+      direction: t.direction,
+      subject: t.subject,
+      text: t.direction === "inbound" ? t.bodyText : t.bodyText,
+      html: t.bodyHtml,
+      from: t.fromAddress,
+      to: t.toAddress,
+      at: t.sentAt ?? t.createdAt,
+      classification: t.classification,
+      classifiedBy: t.classifiedBy,
+      mailbox: t.mailbox,
+    })),
+    pendingReplies: replies,
+  };
+}
+
+export async function classifyReply(actor: Actor, messageId: string, classification: string) {
+  requireScope(actor, "write");
+  const c = z.enum(CLASSIFICATIONS).parse(classification);
+  const m = await prisma.message.findUnique({ where: { id: messageId } });
+  if (!m || m.direction !== "inbound") notFound("Reply");
+  return prisma.$transaction(async (tx) => {
+    const after = await tx.message.update({ where: { id: messageId }, data: { classification: c, classifiedBy: actor.type === "claude" ? "claude" : actor.name } });
+    await logActivity(tx, actor, "classify", "message", messageId, { classification: m.classification }, { classification: c });
+    // unsubscribe intent is honoured whoever tags it
+    if (c === "unsubscribe" && m.contactId && m.classification !== "unsubscribe") await applyClassificationEffects(tx, m.contactId, "unsubscribe", m.subject);
+    return after;
+  });
+}
+
+export async function markRead(actor: Actor, messageId: string, read: boolean) {
+  requireScope(actor, "write");
+  return prisma.message.update({ where: { id: messageId }, data: { readAt: read ? new Date() : null } });
+}

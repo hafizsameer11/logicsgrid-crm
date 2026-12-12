@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+/*
+ * Design system: quiet, dense, print-like. Warm neutrals, hairline borders instead of
+ * shadows, ink-black primary actions, one deep green accent used sparingly.
+ */
+@theme {
+  --font-sans: var(--font-sans-src), ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: var(--font-mono-src), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* warm neutral scale (replaces zinc everywhere) */
+  --color-zinc-50: #f8f8f6;
+  --color-zinc-100: #f1f1ee;
+  --color-zinc-200: #e5e5e0;
+  --color-zinc-300: #d3d3cc;
+  --color-zinc-400: #a3a39b;
+  --color-zinc-500: #77776f;
+  --color-zinc-600: #5c5c55;
+  --color-zinc-700: #44443f;
+  --color-zinc-800: #2b2b28;
+  --color-zinc-900: #1a1a18;
+  --color-zinc-950: #10100f;
+
+  --color-background: #fbfbfa;
+  --color-surface: #ffffff;
+  --color-foreground: #1a1a18;
+  --color-muted: #f3f3f0;
+  --color-muted-foreground: #6e6e66;
+  --color-border: #e6e6e1;
+  --color-border-strong: #d0d0c8;
+  --color-ink: #1a1a18;
+  --color-ink-hover: #33332f;
+  /* accent: deep green */
+  --color-primary: #1f6b4f;
+  --color-primary-hover: #185a42;
+  --color-primary-soft: #eaf3ee;
+  --color-primary-foreground: #ffffff;
+  --color-destructive: #b42318;
+  --color-success: #1f6b4f;
+  --color-warning: #b54708;
+  --color-sidebar: #f6f6f3;
+
+  --radius-sm: 3px;
+  --radius-md: 5px;
+  --radius-lg: 6px;
+  --radius-xl: 8px;
+
+  --shadow-card: none;
+  --shadow-pop: 0 12px 32px -12px rgba(20, 20, 16, 0.22), 0 0 0 1px rgba(20, 20, 16, 0.06);
+}
+
+html, body { height: 100%; }
+body {
+  @apply bg-background text-foreground antialiased;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+}
+h1, h2, h3 { letter-spacing: -0.01em; }
+.tabular-nums, td, .num { font-variant-numeric: tabular-nums; }
+::selection { background: #cfe3d7; }
+
+:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline: none; }
+
+* { scrollbar-width: thin; scrollbar-color: #d3d3cc transparent; }
+
+/* TipTap editor */
+.ProseMirror { outline: none; min-height: 280px; padding: 12px 14px; font-size: 14px; line-height: 1.6; }
+.ProseMirror p { margin: 0 0 10px; }
+.ProseMirror ul { list-style: disc; padding-left: 22px; margin: 0 0 10px; }
+.ProseMirror ol { list-style: decimal; padding-left: 22px; margin: 0 0 10px; }
+.ProseMirror h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+.ProseMirror a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }
+.ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: #a3a39b; float: left; height: 0; pointer-events: none; }
+
+.diff-add { background: #e3f1e8; color: #14532d; }
+.diff-del { background: #fbe9e7; color: #8a1c12; text-decoration: line-through; }
