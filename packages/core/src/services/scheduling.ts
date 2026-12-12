@@ -6,7 +6,7 @@ import { type Actor, requireAdmin, requireScope } from "../actor";
 import { AppError, notFound } from "../errors";
 import { logActivity } from "../activity";
 import { effectiveCap, exactViolations, findSlot, type MailboxRules, type RecipientRules } from "../email/slots";
-import { formatInZone, hhmm, localDateKey, recipientTimeZone, startOfLocalDay, zonedTimeToUtc } from "../email/timezone";
+import { atLocalMinutes, formatInZone, hhmm, localDateKey, recipientTimeZone, startOfLocalDay, zonedParts, zonedTimeToUtc } from "../email/timezone";
 import { getSettings, type Settings } from "./settings";
 
 export const scheduleInput = z.object({
@@ -20,6 +20,13 @@ export const scheduleInput = z.object({
   /** which zone a local `at` is in: "recipient", "mailbox", or an IANA zone. Defaults to recipient. */
   timezone: z.string().optional().nullable(),
   comment: z.string().optional(),
+  /**
+   * one-click choices, worked out in the recipient's time zone:
+   * next_weekday_morning: the next Mon-Fri at 09:00; tomorrow_morning: tomorrow at 09:00 (moved on by the rules if needed)
+   */
+  preset: z.enum(["next_weekday_morning", "tomorrow_morning"]).optional().nullable(),
+  /** never send on a Saturday or Sunday, whatever the mailbox allows */
+  weekdaysOnly: z.boolean().optional(),
 });
 export type ScheduleInput = z.input<typeof scheduleInput>;
 
@@ -112,9 +119,22 @@ type DraftForPlan = {
   contact: { timezone: string | null; company: { country: string | null } | null };
 };
 
+/** 09:00 (or the recipient window's start, if later) tomorrow, or on the next weekday, in the recipient's zone. */
+export function presetTime(preset: "next_weekday_morning" | "tomorrow_morning", tz: string, windowStart = "09:00", now = new Date()): Date {
+  const start = Math.max(hhmm("09:00"), hhmm(windowStart));
+  for (let add = 1; add <= 7; add++) {
+    const day = startOfLocalDay(now, tz, add);
+    const noon = new Date(day.getTime() + 12 * 3600_000);
+    if (preset === "next_weekday_morning" && zonedParts(noon, tz).weekday > 5) continue;
+    return atLocalMinutes(noon, tz, start);
+  }
+  return atLocalMinutes(startOfLocalDay(now, tz, 1), tz, start);
+}
+
 /** Work out when a draft would go out. Throws with the reason and a suggestion if an exact time breaks a rule. */
 export async function planSend(db: Tx | typeof prisma, d: DraftForPlan, input: ScheduleInput, opts: { preferredMinute?: number | null } = {}): Promise<Plan> {
-  const { mode, at, timezone } = scheduleInput.parse(input);
+  const { mode: askedMode, at, timezone, preset, weekdaysOnly } = scheduleInput.parse(input);
+  const mode = preset ? "slot" : askedMode;
   if (!d.mailboxId) throw new AppError("rule_violation", "Pick a sending mailbox first");
   const mailbox = await db.mailbox.findUnique({ where: { id: d.mailboxId } });
   if (!mailbox) notFound("Mailbox");
@@ -123,8 +143,13 @@ export async function planSend(db: Tx | typeof prisma, d: DraftForPlan, input: S
   const isReply = Boolean(d.inReplyToId) && !d.isCold;
   const rr = recipientRules(d.contact, settings, { isReply });
   const mr = mailboxRules(mailbox);
+  if (weekdaysOnly) {
+    mr.sendDays = mr.sendDays.filter((x) => x <= 5);
+    rr.days = rr.days.filter((x) => x <= 5);
+    if (!mr.sendDays.length) throw new AppError("rule_violation", `Mailbox ${mailbox.address} has no weekday sending days`);
+  }
   const zone = !timezone || timezone === "recipient" ? rr.timezone : timezone === "mailbox" ? mr.timezone : timezone;
-  const wanted = resolveAt(at, zone);
+  const wanted = preset ? presetTime(preset, rr.timezone, rr.start) : resolveAt(at, zone);
   const busy = await busyTimes(db, mailbox.id, wanted ?? new Date(), d.id);
 
   let result: { at: Date; notes: string[] };

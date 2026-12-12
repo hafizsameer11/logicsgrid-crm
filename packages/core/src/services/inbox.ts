@@ -1,3 +1,4 @@
+import { advanceCompanyDeals } from "./deal-flow";
 import type { ParsedMail } from "mailparser";
 import { z } from "zod";
 import { prisma } from "../db";
@@ -97,6 +98,18 @@ export async function processInbound(mailboxId: string, m: InboundMail) {
   if (!contactId) {
     const addr = bounce ? bounceRecipient(m.text) : m.from;
     if (addr) contactId = (await prisma.contact.findFirst({ where: { email: addr }, select: { id: true } }))?.id ?? null;
+    // many bounce notices only name the address in the text ("Delivery to x@y failed"): take the
+    // first address in it that belongs to a contact we have actually emailed
+    if (!contactId && bounce) {
+      const candidates = [...new Set((m.text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []).map((x) => x.toLowerCase()))].slice(0, 20);
+      if (candidates.length) {
+        const hit = await prisma.contact.findFirst({
+          where: { email: { in: candidates }, messages: { some: { direction: "outbound" } } },
+          select: { id: true },
+        });
+        contactId = hit?.id ?? null;
+      }
+    }
   }
   if (!contactId) return null; // not a lead: leave it in the mailbox, don't import
 
@@ -147,12 +160,15 @@ async function applyClassificationEffects(tx: Parameters<typeof stopContactEnrol
       await logActivity(tx, syncer, "unsubscribe", "contact", contactId, { unsubscribed: false }, { unsubscribed: true, reason: "reply" });
     }
     await stopContactEnrollments(tx, contactId, "unsubscribed", "Asked to unsubscribe");
+    await advanceCompanyDeals(tx, contact.companyId, "lost", ["new", "researched", "contacted", "replied"], `${contact.email} asked to unsubscribe`, { lostReason: "unsubscribed" });
     return;
   }
   await stopContactEnrollments(tx, contactId, "replied", "Contact replied", true);
-  if (contact.companyId) {
-    await tx.deal.updateMany({ where: { companyId: contact.companyId, deletedAt: null, stage: { in: ["new", "researched", "contacted"] } }, data: { stage: "replied" } });
+  if (classification === "not_interested") {
+    await advanceCompanyDeals(tx, contact.companyId, "lost", ["new", "researched", "contacted", "replied"], `${contact.email} replied: not interested`, { lostReason: "not_interested" });
+    return;
   }
+  await advanceCompanyDeals(tx, contact.companyId, "replied", ["new", "researched", "contacted"], `Reply from ${contact.email}`);
   if (classification === "interested" || classification === "other") {
     const name = [contact.firstName, contact.lastName].filter(Boolean).join(" ") || contact.email;
     await tx.task.create({ data: { contactId, text: `Reply to ${name}: “${subject.slice(0, 80)}”`, dueAt: new Date(), createdBy: "Inbox sync" } });
@@ -286,6 +302,10 @@ export async function classifyReply(actor: Actor, messageId: string, classificat
     await logActivity(tx, actor, "classify", "message", messageId, { classification: m.classification }, { classification: c });
     // unsubscribe intent is honoured whoever tags it
     if (c === "unsubscribe" && m.contactId && m.classification !== "unsubscribe") await applyClassificationEffects(tx, m.contactId, "unsubscribe", m.subject);
+    if (c === "not_interested" && m.contactId && m.classification !== "not_interested") {
+      const contact = await tx.contact.findUnique({ where: { id: m.contactId }, select: { companyId: true, email: true } });
+      await advanceCompanyDeals(tx, contact?.companyId, "lost", ["new", "researched", "contacted", "replied"], `Reply from ${contact?.email} tagged not interested by ${actor.name}`, { lostReason: "not_interested" });
+    }
     // a reply tagged as a bounce by hand: the address is dead, so stop everything to it
     if (c === "bounce" && m.contactId && m.classification !== "bounce") {
       await tx.message.update({ where: { id: messageId }, data: { isBounce: true } });

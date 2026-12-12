@@ -20,6 +20,7 @@ export default async function EmailPage({ params }: { params: Promise<{ id: stri
           id: d.id, subject: d.subject, bodyHtml: d.bodyHtml, mode: d.mode, isCold: d.isCold, mailboxId: d.mailboxId, templateId: d.templateId,
           status: d.status, authorType: d.authorType, authorName: d.authorName, rejectionComment: d.rejectionComment, scheduledAt: d.scheduledAt,
           isMine: d.authorType === "user" && d.authorId === user.id, versions: d.versions,
+          firstColdEmail: d.isCold && !d.enrollmentId && !d.inReplyToId,
         }))}
       />
     </>

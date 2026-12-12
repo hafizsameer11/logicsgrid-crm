@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { convert } from "html-to-text";
+import juice from "juice";
 import type { Settings } from "../services/settings";
 import { applyMerge, mergeContext, type MergeContact } from "./merge";
 
@@ -67,7 +68,34 @@ export function htmlToText(html: string) {
   }).trim();
 }
 
-/** Inline styles so Gmail/Outlook render the simple HTML consistently. No images, no tracking pixel. */
+/**
+ * Many mail clients (Gmail apps, Outlook) drop <style> blocks, so CSS written as classes is moved onto
+ * each element's style attribute. Rules that can't be inlined (media queries, :hover) are kept and
+ * returned so they can go in the <head>, where the clients that support them look.
+ */
+export function inlineCss(html: string): { html: string; headCss: string } {
+  if (!/<style[\s>]/i.test(html)) return { html, headCss: "" };
+  const kept: string[] = [];
+  const out = juice(html, {
+    removeStyleTags: true,
+    preserveMediaQueries: false,
+    preserveFontFaces: false,
+    preservePseudos: false,
+    preserveKeyFrames: false,
+    preserveImportant: true,
+    applyWidthAttributes: true,
+    applyHeightAttributes: true,
+    insertPreservedExtraCss: false,
+  });
+  // keep media queries and pseudo-classes ourselves, since juice drops them with removeStyleTags
+  for (const m of html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)) {
+    for (const block of m[1]!.matchAll(/@media[^{]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g)) kept.push(block[0]);
+    for (const rule of m[1]!.matchAll(/[^{}@]+:(?:hover|active|focus|visited)[^{]*\{[^}]*\}/g)) kept.push(rule[0].trim());
+  }
+  return { html: out, headCss: kept.join("\n") };
+}
+
+/** Default styles for bare tags only. Anything the author styled (style or class) keeps its own look. */
 function inlineStyle(html: string) {
   return html
     .replace(/<p>/g, '<p style="margin:0 0 12px 0;">')
@@ -75,8 +103,7 @@ function inlineStyle(html: string) {
     .replace(/<ol>/g, '<ol style="margin:0 0 12px 0;padding-left:20px;">')
     .replace(/<h2>/g, '<h2 style="font-size:16px;font-weight:600;margin:0 0 8px 0;">')
     .replace(/<a\b([^>]*)>/gi, (tag, attrs: string) => {
-      // links styled by the author (buttons) keep their own look; only plain links get the default colour
-      if (/\sstyle\s*=/i.test(attrs)) return tag;
+      if (/\s(style|class)\s*=/i.test(attrs)) return tag;
       return `<a style="color:#1a56db;"${attrs}>`;
     });
 }
@@ -111,8 +138,10 @@ export function renderEmail(input: RenderInput): Rendered {
       }</div>`,
     );
   }
-  const innerHtml = inlineStyle(parts.join(""));
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="margin:0;padding:0;"><div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#111827;max-width:600px;">${innerHtml}</div></body></html>`;
+  const css = inlineCss(parts.join(""));
+  const innerHtml = inlineStyle(css.html);
+  const headStyle = css.headCss ? `<style>${css.headCss}</style>` : "";
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">${headStyle}</head><body style="margin:0;padding:0;"><div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#111827;max-width:600px;">${innerHtml}</div></body></html>`;
 
   const headers: Record<string, string> = {};
   if (input.isCold) {

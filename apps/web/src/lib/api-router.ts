@@ -78,10 +78,10 @@ export const routes: RouteDef[] = [
   { method: "PATCH", path: "/deals/{id}", tag: "Deals", scope: "write", summary: "Update a deal", body: core.dealUpdate,
     handler: ({ actor, params, body }) => core.updateDeal(actor, params.id!, body) },
   { method: "POST", path: "/deals/{id}/stage", tag: "Deals", scope: "write", summary: "Move a deal to a pipeline stage",
-    body: z.object({ stage: z.enum(core.STAGES), position: z.number().optional() }),
+    body: z.object({ stage: z.enum(core.STAGES), position: z.number().optional(), lostReason: z.enum(core.LOST_REASONS).nullish() }),
     handler: ({ actor, params, body }) => {
-      const b = body as { stage: string; position?: number };
-      return core.moveDealStage(actor, params.id!, b.stage, b.position);
+      const b = body as { stage: string; position?: number; lostReason?: string | null };
+      return core.moveDealStage(actor, params.id!, b.stage, b.position, b.lostReason);
     } },
   { method: "DELETE", path: "/deals/{id}", tag: "Deals", scope: "write", summary: "Soft-delete a deal",
     handler: ({ actor, params }) => core.deleteDeal(actor, params.id!) },
@@ -138,10 +138,14 @@ export const routes: RouteDef[] = [
   { method: "GET", path: "/emails/queue", tag: "Approvals", scope: "read", adminOnly: true, summary: "Emails waiting for approval",
     handler: ({ actor }) => core.approvalQueue(actor) },
   { method: "POST", path: "/emails/bulk-approve", tag: "Approvals", scope: "send", adminOnly: true, summary: "Approve several emails",
-    body: idList.extend({ scheduledAt: z.string().nullish() }),
+    body: idList.merge(core.scheduleInput).extend({
+      scheduledAt: z.string().nullish(),
+      followUps: z.boolean().optional(),
+      spreadDays: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(14).optional(),
+    }),
     handler: ({ actor, body }) => {
-      const b = body as { ids: string[]; at?: string | null; mode?: "slot" | "exact" | "now"; timezone?: string | null; scheduledAt?: string | null };
-      return core.bulkApprove(actor, b.ids, { at: b.at ?? b.scheduledAt ?? null, mode: b.mode ?? "slot", timezone: b.timezone });
+      const b = body as core.BulkApproveOptions & { ids: string[] };
+      return core.bulkApprove(actor, b.ids, { ...b, at: b.at ?? (b.scheduledAt ? String(b.scheduledAt) : null) });
     } },
   { method: "GET", path: "/emails/{id}", tag: "Email", scope: "read", summary: "Get a draft with version history",
     handler: ({ actor, params }) => core.getDraft(actor, params.id!) },
@@ -152,8 +156,8 @@ export const routes: RouteDef[] = [
   { method: "POST", path: "/emails/{id}/submit", tag: "Email", scope: "write", summary: "Submit a draft for approval (runs pre-send checks)",
     handler: ({ actor, params }) => core.submitDraft(actor, params.id!) },
   { method: "POST", path: "/emails/{id}/approve", tag: "Approvals", scope: "send", adminOnly: true,
-    summary: "Approve and schedule. mode=slot (next allowed time, not before `at`) or exact (precisely `at`). `at` is ISO or local YYYY-MM-DDTHH:MM in `timezone` (recipient | mailbox | IANA zone).",
-    body: core.scheduleInput.extend({ scheduledAt: z.string().nullish() }),
+    summary: "Approve and schedule. preset=next_weekday_morning|tomorrow_morning, weekdaysOnly, followUps (day 3 and 7 follow-ups for a first cold email). mode=slot (next allowed time, not before `at`) or exact (precisely `at`). `at` is ISO or local YYYY-MM-DDTHH:MM in `timezone` (recipient | mailbox | IANA zone).",
+    body: core.scheduleInput.extend({ scheduledAt: z.string().nullish(), followUps: z.boolean().optional() }),
     handler: ({ actor, params, body }) => core.approveDraft(actor, params.id!, body as never) },
   { method: "POST", path: "/emails/{id}/schedule-preview", tag: "Scheduling", scope: "read", summary: "When would this email go out? Same rules as approving, nothing saved",
     body: core.scheduleInput,

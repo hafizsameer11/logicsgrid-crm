@@ -25,6 +25,9 @@ export const settingsSchema = z.object({
   reverifyAfterDays: z.string().regex(/^\d{1,3}$/).default("60"),
   // tests
   testSubjectPrefix: z.string().max(40).default("[TEST] "),
+  // follow-ups queued when a first email is approved (day 3 and day 7 by default)
+  followUpSequenceId: z.string().default(""),
+  followUpsByDefault: z.enum(["true", "false"]).default("true"),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

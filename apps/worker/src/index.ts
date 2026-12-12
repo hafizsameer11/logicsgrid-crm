@@ -16,6 +16,9 @@ const log = (name: string, r: unknown) => {
   if (s) console.log(new Date().toISOString(), s);
 };
 
+// catch deals up once at start, then hourly
+void JOBS["deal-stages"].run().then((r) => log("deal-stages", r)).catch((e) => console.error("deal-stages failed", e));
+
 if (process.env.REDIS_URL) {
   const { Queue, Worker } = await import("bullmq");
   const { default: IORedis } = await import("ioredis");

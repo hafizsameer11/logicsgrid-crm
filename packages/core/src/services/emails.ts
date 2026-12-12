@@ -1,3 +1,4 @@
+import { attachFollowUps } from "./followups";
 import type { DraftStatus, Prisma } from "@prisma/client";
 import { diffWords } from "diff";
 import { prisma, type Tx } from "../db";
@@ -278,7 +279,14 @@ export async function submitDraft(actor: Actor, id: string) {
  *  - mode "exact": precisely `at`, refused (with the next allowed time) if it breaks a hard rule.
  * The worker sends it when it is due.
  */
-export async function approveDraft(actor: Actor, id: string, opts: ScheduleInput & { scheduledAt?: Date | string | null } = {}) {
+export type ApproveOptions = ScheduleInput & {
+  scheduledAt?: Date | string | null;
+  /** queue the follow-up sequence (day 3, day 7) after this email; default from settings for a first cold email */
+  followUps?: boolean;
+  followUpSequenceId?: string | null;
+};
+
+export async function approveDraft(actor: Actor, id: string, opts: ApproveOptions = {}) {
   requireAdmin(actor, "approve emails");
   const d = await loadDraft(id);
   if (!["pending_approval", "draft", "rejected"].includes(d.status)) {
@@ -291,9 +299,11 @@ export async function approveDraft(actor: Actor, id: string, opts: ScheduleInput
     mode: opts.mode ?? "slot",
     at: opts.at ?? (opts.scheduledAt ? new Date(opts.scheduledAt).toISOString() : null),
     timezone: opts.timezone,
+    preset: opts.preset,
+    weekdaysOnly: opts.weekdaysOnly,
   };
   const preferredMinute = d.stepNo && d.enrollmentId ? await stepPreferredMinute(d.enrollmentId, d.stepNo) : null;
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     await lockMailbox(tx, d.mailboxId!);
     const plan = await planSend(tx, d, input, { preferredMinute });
     const after = await tx.emailDraft.update({
@@ -317,6 +327,12 @@ export async function approveDraft(actor: Actor, id: string, opts: ScheduleInput
     await logActivity(tx, actor, "approve_schedule", "email", id, { status: d.status }, { status: "scheduled", scheduledAt: plan.at, mode: plan.mode, notes: plan.notes });
     return Object.assign(after, { plan });
   });
+  // follow-ups for a first cold email (not a reply, not already a sequence step, not a test send)
+  let followUps: { added: boolean; reason?: string } | null = null;
+  const firstColdEmail = d.isCold && !d.enrollmentId && !d.inReplyToId && result.scheduleMode !== "now";
+  const wantFollowUps = opts.followUps ?? (await getSettings()).followUpsByDefault === "true";
+  if (firstColdEmail && wantFollowUps) followUps = await attachFollowUps(actor, id, opts.followUpSequenceId);
+  return Object.assign(result, { followUps });
 }
 
 async function stepPreferredMinute(enrollmentId: string, stepNo: number) {
@@ -343,14 +359,28 @@ export async function rejectDraft(actor: Actor, id: string, comment: string) {
   });
 }
 
+export type BulkApproveOptions = ApproveOptions & {
+  /**
+   * Spread the emails evenly over these local dates (YYYY-MM-DD, recipient's time), e.g. Mon, Tue, Wed.
+   * Each email gets the first allowed time on its day; the daily cap and spacing still apply, so an
+   * over-full day spills into the next allowed time.
+   */
+  spreadDays?: string[];
+};
+
 /** Approve many; each is checked on its own and failures are reported, not hidden. */
-export async function bulkApprove(actor: Actor, ids: string[], opts: ScheduleInput = {}) {
+export async function bulkApprove(actor: Actor, ids: string[], opts: BulkApproveOptions = {}) {
   requireAdmin(actor, "approve emails");
-  const results: { id: string; ok: boolean; error?: string }[] = [];
-  for (const id of ids) {
+  const { spreadDays, ...base } = opts;
+  const days = (spreadDays ?? []).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)).sort();
+  const results: { id: string; ok: boolean; error?: string; scheduledAt?: Date | null; followUps?: string | null }[] = [];
+  for (const [i, id] of ids.entries()) {
     try {
-      await approveDraft(actor, id, opts);
-      results.push({ id, ok: true });
+      const perEmail: ApproveOptions = days.length
+        ? { ...base, preset: null, mode: "slot", at: `${days[Math.floor((i * days.length) / ids.length)]}T09:00`, timezone: "recipient" }
+        : base;
+      const r = await approveDraft(actor, id, perEmail);
+      results.push({ id, ok: true, scheduledAt: r.scheduledAt, followUps: r.followUps ? (r.followUps.added ? "added" : r.followUps.reason ?? null) : null });
     } catch (e) {
       results.push({ id, ok: false, error: e instanceof Error ? e.message : String(e) });
     }

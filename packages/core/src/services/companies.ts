@@ -6,6 +6,7 @@ import { logActivity } from "../activity";
 import { z } from "zod";
 import { companyInput, companyUpdate, leadSearch, normalizeDomain, type LeadSearch } from "../validation";
 import { requestApproval } from "./approvals";
+import { advanceCompanyDeals } from "./deal-flow";
 
 export async function listCompanies(actor: Actor, params: LeadSearch) {
   requireScope(actor, "read");
@@ -105,6 +106,9 @@ export async function updateCompany(actor: Actor, id: string, input: unknown) {
   return prisma.$transaction(async (tx) => {
     const after = await tx.company.update({ where: { id }, data });
     await logActivity(tx, actor, "update", "company", id, before, after);
+    if (after.researchStatus === "done" && before.researchStatus !== "done") {
+      await advanceCompanyDeals(tx, id, "researched", ["new"], "Research marked done");
+    }
     return after;
   });
 }

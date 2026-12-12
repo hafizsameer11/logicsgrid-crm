@@ -8,6 +8,8 @@ export * from "./email/render";
 export * from "./email/checks";
 export * from "./email/mailer";
 export * from "./services/companies";
+export * from "./services/deal-flow";
+export * from "./services/followups";
 export * from "./services/contacts";
 export * from "./services/leads";
 export * from "./services/deals";

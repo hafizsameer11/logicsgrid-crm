@@ -2,14 +2,21 @@
 import { useState } from "react";
 import Link from "next/link";
 import { DndContext, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
-import { cn } from "@/components/ui";
+import { AlertTriangle, CalendarClock, Send } from "lucide-react";
+import { Button, Dialog, Select, cn } from "@/components/ui";
 import { STAGE_LABEL } from "@/components/shared";
 import { api, errMsg } from "@/lib/client";
+import { LOST_REASON_LABEL, relDay } from "@/lib/format";
 
 type Deal = {
-  id: string; title: string; stage: string; value: number | null; currency: string; nextStep: string | null;
+  id: string; title: string; stage: string; value: number | null; currency: string; nextStep: string | null; lostReason: string | null;
   company: { id: string; name: string; country: string | null; fitScore: number | null };
   _count: { tasks: number };
+  outreach: {
+    lastSent: { subject: string; at: string; to: string } | null;
+    next: { at: string; kind: "scheduled" | "awaiting_approval" | "follow_up"; stepNo: number | null } | null;
+    badEmails: string[];
+  };
 };
 type Col = { stage: string; deals: Deal[] };
 
@@ -34,6 +41,44 @@ function Card({ deal }: { deal: Deal }) {
         {deal._count.tasks ? <span>{deal._count.tasks} task{deal._count.tasks > 1 ? "s" : ""}</span> : null}
       </div>
       {deal.nextStep ? <div className="mt-1 text-xs text-zinc-600">→ {deal.nextStep}</div> : null}
+      <Outreach deal={deal} />
+    </div>
+  );
+}
+
+function Outreach({ deal }: { deal: Deal }) {
+  const o = deal.outreach;
+  if (!o.lastSent && !o.next && !o.badEmails.length && !deal.lostReason) return null;
+  const what = o.next?.stepNo && o.next.stepNo > 1 ? `Follow-up ${o.next.stepNo - 1}` : "Email";
+  const overdue = o.next && new Date(o.next.at).getTime() < Date.now();
+  const nextLabel = o.next
+    ? o.next.kind === "scheduled"
+      ? `${what} goes ${relDay(o.next.at)}`
+      : o.next.kind === "awaiting_approval"
+        ? `${what} waiting for approval`
+        : overdue
+          ? `${what} due now, being written`
+          : `${what} due ${relDay(o.next.at)}`
+    : null;
+  return (
+    <div className="mt-2 space-y-0.5 border-t border-border pt-1.5 text-[11.5px] leading-snug text-zinc-600">
+      {o.badEmails.length ? (
+        <div className="flex items-center gap-1 font-medium text-[#a1281e]" title="Follow-ups to these addresses were stopped">
+          <AlertTriangle className="h-3 w-3 shrink-0" /> Bad email: {o.badEmails.join(", ")}
+        </div>
+      ) : null}
+      {deal.lostReason ? <div className="text-zinc-500">Lost: {LOST_REASON_LABEL[deal.lostReason] ?? deal.lostReason}</div> : null}
+      {o.lastSent ? (
+        <div className="flex items-start gap-1" title={o.lastSent.subject}>
+          <Send className="mt-[2px] h-3 w-3 shrink-0 text-zinc-400" />
+          <span className="min-w-0 truncate">Sent {relDay(o.lastSent.at)} to {o.lastSent.to}: {o.lastSent.subject}</span>
+        </div>
+      ) : null}
+      {nextLabel ? (
+        <div className="flex items-center gap-1">
+          <CalendarClock className="h-3 w-3 shrink-0 text-zinc-400" /> {nextLabel}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -55,6 +100,7 @@ function Column({ col }: { col: Col }) {
 export function Board({ initial }: { initial: Col[] }) {
   const [cols, setCols] = useState(initial);
   const [error, setError] = useState("");
+  const [lost, setLost] = useState<{ id: string; reason: string; prev: Col[] } | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   async function onDragEnd(e: DragEndEvent) {
@@ -68,6 +114,11 @@ export function Board({ initial }: { initial: Col[] }) {
     setCols(cols.map((c) =>
       c.stage === from.stage ? { ...c, deals: c.deals.filter((d) => d.id !== id) } : c.stage === to ? { ...c, deals: [{ ...deal, stage: to }, ...c.deals] } : c,
     ));
+    // a lost deal asks why, so the reason can be reported on later
+    if (to === "lost") {
+      setLost({ id, reason: "not_interested", prev });
+      return;
+    }
     try {
       await api(`/deals/${id}/stage`, { body: { stage: to } });
       setError("");
@@ -75,6 +126,19 @@ export function Board({ initial }: { initial: Col[] }) {
       setCols(prev);
       setError(errMsg(err));
     }
+  }
+
+  async function confirmLost() {
+    if (!lost) return;
+    try {
+      await api(`/deals/${lost.id}/stage`, { body: { stage: "lost", lostReason: lost.reason } });
+      setCols((cs) => cs.map((c) => ({ ...c, deals: c.deals.map((d) => (d.id === lost.id ? { ...d, lostReason: lost.reason } : d)) })));
+      setError("");
+    } catch (err) {
+      setCols(lost.prev);
+      setError(errMsg(err));
+    }
+    setLost(null);
   }
 
   return (
@@ -85,6 +149,17 @@ export function Board({ initial }: { initial: Col[] }) {
           {cols.map((c) => <Column key={c.stage} col={c} />)}
         </div>
       </DndContext>
+      <Dialog open={!!lost} onClose={() => { if (lost) setCols(lost.prev); setLost(null); }} title="Why was it lost?">
+        <div className="space-y-3">
+          <Select className="w-full" value={lost?.reason ?? ""} onChange={(e) => lost && setLost({ ...lost, reason: e.target.value })}>
+            {Object.entries(LOST_REASON_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </Select>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => { if (lost) setCols(lost.prev); setLost(null); }}>Cancel</Button>
+            <Button onClick={confirmLost}>Move to Lost</Button>
+          </div>
+        </div>
+      </Dialog>
     </>
   );
 }

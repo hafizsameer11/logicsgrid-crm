@@ -181,7 +181,7 @@ export function VerificationSection({ settings, hasKey }: { settings: Record<str
         try {
           await api("/settings", { method: "PATCH", body: {
             verifierProvider: form.verifierProvider, requireVerifiedEmail: form.requireVerifiedEmail, allowRiskyEmail: form.allowRiskyEmail,
-            reverifyAfterDays: form.reverifyAfterDays, testSubjectPrefix: form.testSubjectPrefix,
+            reverifyAfterDays: form.reverifyAfterDays, testSubjectPrefix: form.testSubjectPrefix, followUpsByDefault: form.followUpsByDefault,
           } });
           if (key.trim()) { await api("/settings/verification-key", { method: "POST", body: { key: key.trim() } }); setKey(""); }
           setSaved(true);
@@ -221,6 +221,16 @@ export function VerificationSection({ settings, hasKey }: { settings: Record<str
         </label>
         <Field label="Check addresses again after (days)"><Input type="number" min={1} max={365} value={form.reverifyAfterDays ?? "60"} onChange={(e) => set("reverifyAfterDays", e.target.value)} /></Field>
         <Field label="Subject prefix for test emails (empty for none)"><Input value={form.testSubjectPrefix ?? ""} onChange={(e) => set("testSubjectPrefix", e.target.value)} placeholder="[TEST] " /></Field>
+        <label className="flex items-start gap-2 text-[13px] md:col-span-2">
+          <input type="checkbox" className="mt-0.5" checked={form.followUpsByDefault !== "false"} onChange={(e) => set("followUpsByDefault", e.target.checked ? "true" : "false")} />
+          <span>
+            Queue follow-ups on day 3 and day 7 when a first cold email is approved
+            <span className="block text-[12px] text-zinc-500">
+              They are written 24 hours before they&apos;re due and wait for approval, and stop on any reply, bounce or unsubscribe. Edit their wording in{" "}
+              {form.followUpSequenceId ? <a className="underline" href={`/sequences/${form.followUpSequenceId}`}>Sequences</a> : "Sequences (made the first time it's used)"}.
+            </span>
+          </span>
+        </label>
         <div className="flex items-center gap-3 md:col-span-2"><Button>Save</Button><Saved show={saved} /></div>
       </form>
     </Card>

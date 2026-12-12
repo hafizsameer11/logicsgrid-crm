@@ -21,6 +21,25 @@ export const STAGE_LABEL: Record<string, string> = {
   meeting: "Meeting", proposal: "Proposal", won: "Won", lost: "Lost",
 };
 
+export const LOST_REASON_LABEL: Record<string, string> = {
+  not_interested: "Not interested", no_budget: "No budget", wrong_fit: "Wrong fit", no_response: "No response",
+  bad_email: "Bad email", competitor: "Went with someone else", unsubscribed: "Unsubscribed", other: "Other",
+};
+
+/** "today", "tomorrow", "in 3 days", "2 days ago", else a date. */
+export function relDay(d: string | Date | null | undefined) {
+  if (!d) return "";
+  const t = new Date(d);
+  const day = (x: Date) => Math.floor(new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime() / 86_400_000);
+  const diff = day(t) - day(new Date());
+  if (diff === 0) return "today";
+  if (diff === 1) return "tomorrow";
+  if (diff === -1) return "yesterday";
+  if (diff > 1 && diff < 7) return `in ${diff} days`;
+  if (diff < -1 && diff > -7) return `${-diff} days ago`;
+  return t.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
 export function contactName(c: { firstName?: string | null; lastName?: string | null; email?: string | null }) {
   return [c.firstName, c.lastName].filter(Boolean).join(" ") || c.email || "Unnamed";
 }

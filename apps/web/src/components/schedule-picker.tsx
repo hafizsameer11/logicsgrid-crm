@@ -4,7 +4,14 @@ import { Button, Dialog, ErrorText, Input, Select, cn } from "@/components/ui";
 import { ApiError, api, errMsg } from "@/lib/client";
 import { fmtInZone } from "@/lib/format";
 
-export type ScheduleBody = { mode: "slot" | "exact" | "now"; at: string | null; timezone: string | null };
+export type ScheduleBody = {
+  mode: "slot" | "exact" | "now";
+  at: string | null;
+  timezone: string | null;
+  preset?: "next_weekday_morning" | "tomorrow_morning" | null;
+  weekdaysOnly?: boolean;
+  followUps?: boolean;
+};
 
 type Plan = {
   at: string;
@@ -40,7 +47,7 @@ function localStamp(dayOffset: number, hh: number, weekday?: number) {
  * Shows a live preview from the server, so what you see is what will happen.
  */
 export function SchedulePicker({
-  open, onClose, draftId, title, confirmLabel, onConfirm,
+  open, onClose, draftId, title, confirmLabel, onConfirm, followUps,
 }: {
   open: boolean;
   onClose: () => void;
@@ -48,8 +55,12 @@ export function SchedulePicker({
   title: string;
   confirmLabel: string;
   onConfirm: (body: ScheduleBody) => Promise<void>;
+  /** show "queue follow-ups" (first cold emails only); the value is the default */
+  followUps?: boolean | null;
 }) {
-  const [kind, setKind] = useState<"next" | "after" | "exact" | "now">("next");
+  const [kind, setKind] = useState<"weekday" | "tomorrow" | "next" | "after" | "exact" | "now">("weekday");
+  const [weekdaysOnly, setWeekdaysOnly] = useState(true);
+  const [withFollowUps, setWithFollowUps] = useState(followUps ?? false);
   const [at, setAt] = useState(localStamp(1, 9));
   const [zone, setZone] = useState<"recipient" | "mailbox" | "mine">("recipient");
   const [plan, setPlan] = useState<Plan | null>(null);
@@ -60,8 +71,11 @@ export function SchedulePicker({
 
   const body: ScheduleBody = {
     mode: kind === "exact" ? "exact" : kind === "now" ? "now" : "slot",
-    at: kind === "next" || kind === "now" ? null : at || null,
+    at: kind === "after" || kind === "exact" ? at || null : null,
     timezone: zone === "mine" ? myTz : zone,
+    preset: kind === "weekday" ? "next_weekday_morning" : kind === "tomorrow" ? "tomorrow_morning" : null,
+    weekdaysOnly: kind === "now" ? false : weekdaysOnly,
+    ...(followUps != null ? { followUps: kind === "now" ? false : withFollowUps } : {}),
   };
 
   useEffect(() => {
@@ -81,7 +95,7 @@ export function SchedulePicker({
     }, 250);
     return () => { stop = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, draftId, kind, at, zone]);
+  }, [open, draftId, kind, at, zone, weekdaysOnly]);
 
   const opt = (k: typeof kind, label: string, hint: string) => (
     <label className={cn("flex cursor-pointer gap-2.5 rounded-md border px-3 py-2", kind === k ? "border-ink bg-zinc-50" : "border-border hover:bg-zinc-50")}>
@@ -94,6 +108,8 @@ export function SchedulePicker({
     <Dialog open={open} onClose={onClose} title={title}>
       <div className="space-y-3">
         <div className="grid gap-1.5">
+          {opt("weekday", "Next weekday, 9am their time", "Monday to Friday morning in the recipient's time zone.")}
+          {opt("tomorrow", "Tomorrow morning", "9am tomorrow in the recipient's time zone, or the next allowed time after.")}
           {opt("next", "Next available time", "The earliest moment the sending rules allow.")}
           {opt("after", "Not before…", "Rules still apply, starting from your time.")}
           {opt("exact", "Exactly at…", "Sends at that minute. Refused if it breaks a hard rule.")}
@@ -122,6 +138,17 @@ export function SchedulePicker({
             </div>
           </div>
         ) : null}
+
+        <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[13px]">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={weekdaysOnly && kind !== "now"} disabled={kind === "now"} onChange={(e) => setWeekdaysOnly(e.target.checked)} /> Weekdays only
+          </label>
+          {followUps != null ? (
+            <label className="flex items-center gap-2" title="Written 24 hours before they're due and sent for approval. Stop on any reply, bounce or unsubscribe.">
+              <input type="checkbox" checked={withFollowUps && kind !== "now"} disabled={kind === "now"} onChange={(e) => setWithFollowUps(e.target.checked)} /> Queue follow-ups on day 3 and day 7
+            </label>
+          ) : null}
+        </div>
 
         <div className="rounded-md border border-border bg-zinc-50 px-3 py-2.5 text-[12.5px]">
           {plan ? (

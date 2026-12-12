@@ -5,12 +5,14 @@ import { useRouter } from "next/navigation";
 import { Badge, Button, Card, CardHeader, Empty, ErrorText, Table } from "@/components/ui";
 import { api, errMsg, fmtDate } from "@/lib/client";
 import type { Check } from "@/components/email-workspace";
+import { BulkApproveDialog } from "@/components/bulk-approve";
 
 type Row = { id: string; subject: string; to: string | null; contactName: string | null; company: string | null; mailbox: string | null; authorType: string; authorName: string; scheduledAt: string | null; checks: Check[]; updatedAt: string; templateName: string | null };
 type Other = { id: string; action: string; payload: Record<string, unknown>; requesterName: string; requestedBy: string; createdAt: string };
 
-export function Queue({ emails, other }: { emails: Row[]; other: Other[] }) {
+export function Queue({ emails, other, followUpsDefault }: { emails: Row[]; other: Other[]; followUpsDefault: boolean }) {
   const router = useRouter();
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [sel, setSel] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
@@ -24,22 +26,7 @@ export function Queue({ emails, other }: { emails: Row[]; other: Other[] }) {
         <CardHeader
           title={`Emails (${emails.length})`}
           action={
-            <Button size="sm" variant="success" disabled={!sel.length} loading={busy} onClick={async () => {
-              if (!confirm(`Approve ${sel.length} email(s)? Each is re-checked; failures stay in the queue.`)) return;
-              setBusy(true);
-              setError("");
-              try {
-                const r = await api<{ id: string; ok: boolean; error?: string }[]>("/emails/bulk-approve", { body: { ids: sel } });
-                const failed = r.filter((x) => !x.ok);
-                setResult(`${r.length - failed.length} approved.${failed.length ? ` ${failed.length} failed: ${failed.map((f) => f.error).join("; ")}` : ""}`);
-                setSel([]);
-                router.refresh();
-              } catch (e) {
-                setError(errMsg(e));
-              } finally {
-                setBusy(false);
-              }
-            }}>Approve selected ({sel.length})</Button>
+            <Button size="sm" variant="success" disabled={!sel.length} loading={busy} onClick={() => setBulkOpen(true)}>Approve selected ({sel.length})…</Button>
           }
         />
         {emails.length === 0 ? <Empty>Queue is empty.</Empty> : (
@@ -70,6 +57,18 @@ export function Queue({ emails, other }: { emails: Row[]; other: Other[] }) {
           </Table>
         )}
       </Card>
+      <BulkApproveDialog
+        open={bulkOpen}
+        onClose={() => setBulkOpen(false)}
+        ids={sel}
+        followUpsDefault={followUpsDefault}
+        onDone={(summary) => {
+          setResult(summary);
+          setBulkOpen(false);
+          setSel([]);
+          router.refresh();
+        }}
+      />
       <Card>
         <CardHeader title={`Other requests (${other.length})`} />
         {other.length === 0 ? <Empty>No pending deletes or enrolments.</Empty> : (

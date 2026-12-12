@@ -306,7 +306,9 @@ export async function generateDueSteps(opts: { now?: Date; limit?: number } = {}
     const prevMessage = prevSent?.messageId ? await prisma.message.findFirst({ where: { messageIdHeader: prevSent.messageId } }) : null;
     const firstStep = e.sequence.steps[0]!;
     const threaded = step.stepNo > 1 && step.threaded;
-    const subject = threaded && !step.subject ? `Re: ${firstStep.subject}` : step.subject || `Re: ${firstStep.subject}`;
+    // a threaded follow-up replies to what was actually sent (for follow-ups after an approved email, step 1 is that email)
+    const threadSubject = (prevSent?.subject ?? firstStep.subject).replace(/^(re:\s*)+/i, "");
+    const subject = threaded && !step.subject ? `Re: ${threadSubject}` : step.subject || `Re: ${threadSubject}`;
     const draft = await prisma.$transaction(async (tx) => {
       const d = await tx.emailDraft.create({
         data: {

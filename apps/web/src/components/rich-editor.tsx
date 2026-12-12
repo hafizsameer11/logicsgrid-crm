@@ -7,6 +7,16 @@ import Placeholder from "@tiptap/extension-placeholder";
 import { Bold, Heading2, Italic, Link2, List, ListOrdered, Redo2, Undo2 } from "lucide-react";
 import { cn } from "@/components/ui";
 
+/**
+ * True when the HTML uses things the visual editor can't hold (inline styles, classes, tables, divs,
+ * spans, images, <style>). Loading such HTML into the editor and saving would strip that styling.
+ */
+export function hasCustomHtml(html: string) {
+  return /<(table|div|span|style|img|center|font|button|td|section|hr)\b|\s(style|class|bgcolor|align)\s*=/i.test(html);
+}
+export const STRIP_WARNING =
+  "The visual editor can't keep this email's own styling (button colours, layout, fonts). Switching will remove it. Switch anyway?";
+
 export interface RichEditorHandle {
   insertText: (text: string) => void;
   insertHtml: (html: string) => void;

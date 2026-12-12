@@ -229,11 +229,11 @@ export const tools: ToolDef[] = [
   },
   {
     name: "move_deal_stage",
-    description: `Move a deal to a pipeline stage: ${core.STAGES.join(", ")}. Get deal ids from search_leads or get_company.`,
-    input: { dealId: z.string(), stage },
+    description: `Move a deal to a pipeline stage: ${core.STAGES.join(", ")}. Get deal ids from search_leads or get_company. When moving to lost, give lostReason. Sending an email, a reply and research marked done move deals on their own.`,
+    input: { dealId: z.string(), stage, lostReason: z.enum(core.LOST_REASONS).optional() },
     run: async (actor, a) => {
-      const d = await core.moveDealStage(actor, String(a.dealId), String(a.stage));
-      return { id: d.id, stage: d.stage };
+      const d = await core.moveDealStage(actor, String(a.dealId), String(a.stage), undefined, a.lostReason as string | undefined);
+      return { id: d.id, stage: d.stage, lostReason: d.lostReason };
     },
   },
   {

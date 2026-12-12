@@ -2,7 +2,7 @@
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Card, CardHeader, ErrorText, Field, Input, Select, Textarea, cn } from "@/components/ui";
-import { RichEditor, type RichEditorHandle } from "@/components/rich-editor";
+import { RichEditor, hasCustomHtml, STRIP_WARNING, type RichEditorHandle } from "@/components/rich-editor";
 import { api, errMsg, fmtDate } from "@/lib/client";
 
 type T = { id: string; name: string; kind: string; subject: string; bodyHtml: string; mode: "rich" | "plain"; version: number; versions: { id: string; version: number; subject: string; bodyHtml: string; createdAt: string }[] };
@@ -14,10 +14,11 @@ export function TemplateEditor({ template, mergeFields }: { template: T; mergeFi
   const [subject, setSubject] = useState(template.subject);
   const [body, setBody] = useState(template.bodyHtml);
   const [mode, setMode] = useState(template.mode);
+  const [htmlView, setHtmlView] = useState(template.mode === "rich" && hasCustomHtml(template.bodyHtml));
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const insert = (tok: string) => {
-    if (mode === "rich") ref.current?.insertText(tok);
+    if (mode === "rich" && !htmlView) ref.current?.insertText(tok);
     else setBody(body + tok);
   };
   return (
@@ -28,16 +29,24 @@ export function TemplateEditor({ template, mergeFields }: { template: T; mergeFi
         {template.kind === "email" ? <Field label="Subject"><Input value={subject} onChange={(e) => setSubject(e.target.value)} /></Field> : null}
         <div className="flex items-center gap-2">
           <div className="inline-flex rounded-md bg-zinc-100 p-0.5 text-xs">
-            {(["plain", "rich"] as const).map((m) => (
-              <button key={m} onClick={() => setMode(m)} className={cn("rounded px-2.5 py-1", mode === m ? "bg-white font-medium shadow-sm" : "text-muted-foreground")}>{m === "plain" ? "Plain text" : "Rich text"}</button>
-            ))}
+            {(["plain", "rich", "html"] as const).map((v) => {
+              const on = v === "plain" ? mode === "plain" : v === "html" ? mode === "rich" && htmlView : mode === "rich" && !htmlView;
+              return (
+                <button key={v} onClick={() => {
+                  if (on) return;
+                  if (v !== "html" && mode === "rich" && hasCustomHtml(body) && !confirm(STRIP_WARNING)) return;
+                  setMode(v === "plain" ? "plain" : "rich");
+                  setHtmlView(v === "html");
+                }} className={cn("rounded px-2.5 py-1", on ? "bg-white font-medium shadow-sm" : "text-muted-foreground")}>{v === "plain" ? "Plain text" : v === "rich" ? "Rich text" : "HTML"}</button>
+              );
+            })}
           </div>
           <Select className="h-8 text-xs" value="" onChange={(e) => e.target.value && insert(e.target.value)}>
             <option value="">Insert merge field…</option>
             {mergeFields.map((f) => <option key={f.key} value={f.key === "first_name" ? "{{first_name|there}}" : `{{${f.key}}}`}>{f.label}</option>)}
           </Select>
         </div>
-        {mode === "rich" ? <RichEditor ref={ref} value={body} onChange={setBody} /> : <Textarea rows={14} className="font-mono text-[13px]" value={body} onChange={(e) => setBody(e.target.value)} />}
+        {mode === "rich" && !htmlView ? <RichEditor ref={ref} value={body} onChange={setBody} /> : <Textarea rows={14} className="font-mono text-[13px]" value={body} onChange={(e) => setBody(e.target.value)} />}
         <div className="flex items-center gap-2">
           <Button onClick={async () => {
             setError("");

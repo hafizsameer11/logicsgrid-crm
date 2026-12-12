@@ -5,6 +5,7 @@ export const EMAIL_STATUSES = ["unverified", "valid", "risky", "invalid", "bounc
 export const PLATFORMS = ["wordpress", "webflow", "shopify", "wix", "squarespace", "framer", "custom", "other"] as const;
 export const OUTSOURCING_SIGNALS = ["unknown", "likely", "in_house", "says_no"] as const;
 export const RESEARCH_STATUSES = ["not_started", "in_progress", "done"] as const;
+export const LOST_REASONS = ["not_interested", "no_budget", "wrong_fit", "no_response", "bad_email", "competitor", "unsubscribed", "other"] as const;
 export const EMAIL_SOURCES = ["apollo", "website", "guessed", "linkedin", "referral", "other"] as const;
 
 const optStr = z
@@ -106,6 +107,7 @@ export const dealInput = z.object({
   owner: optStr,
   nextStep: optStr,
   nextStepDate: z.coerce.date().nullish(),
+  lostReason: z.enum(LOST_REASONS).nullish(),
 });
 export const dealUpdate = dealInput.partial().omit({ companyId: true });
 

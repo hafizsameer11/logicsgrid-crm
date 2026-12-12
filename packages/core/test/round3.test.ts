@@ -196,6 +196,24 @@ describe("renderer", () => {
     expect(r.innerHtml).toContain('<a href="https://a.example" style="background:#111;color:#ffffff;padding:8px 14px">');
     expect(r.innerHtml).toContain('<a style="color:#1a56db;" href="https://b.example">');
   });
+
+  it("moves <style> CSS onto the elements, keeps tables and spans, and puts media queries in the head", () => {
+    const r = renderEmail({
+      subject: "s", mode: "rich", isCold: false, contact: { id: "c1", firstName: "A" } as never, mailbox: null,
+      settings: { businessName: "X", businessAddress: "", unsubscribeText: "", unsubscribeMailto: "", publicBaseUrl: "https://x", defaultTimezone: "UTC" } as never,
+      bodyHtml:
+        '<style>.btn{background:#0f766e;color:#fff;padding:12px 20px;border-radius:6px} @media (max-width:600px){.btn{display:block}}</style>' +
+        '<p>Hi {{first_name}},</p><a class="btn" href="https://c.example">Book</a>' +
+        '<table role="presentation"><tr><td style="background:#2563eb"><a href="https://d.example" style="color:#ffffff">Go</a></td></tr></table><span style="color:#16a34a">ok</span>',
+    });
+    expect(r.innerHtml).not.toContain("<style");
+    expect(r.innerHtml).toMatch(/<a class="btn" href="https:\/\/c.example" style="[^"]*background: #0f766e[^"]*color: #fff/);
+    expect(r.innerHtml).not.toMatch(/color:#1a56db;" class="btn"/);
+    expect(r.innerHtml).toContain('<td style="background:#2563eb"><a href="https://d.example" style="color:#ffffff">Go</a></td>');
+    expect(r.innerHtml).toContain('<span style="color:#16a34a">ok</span>');
+    expect(r.html).toMatch(/<head>.*@media \(max-width:600px\).*<\/head>/s);
+    expect(r.text).toContain("Hi A,");
+  });
 });
 
 describe("OAuth for the MCP server", () => {

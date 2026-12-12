@@ -1,3 +1,4 @@
+import { advanceCompanyDeals } from "./deal-flow";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db";
 import { type Actor, systemActor } from "../actor";
@@ -138,9 +139,7 @@ async function sendOne(id: string, now: Date): Promise<DispatchResult> {
       },
     });
     await tx.mailbox.update({ where: { id: d.mailbox!.id }, data: { health: "ok", lastError: null } });
-    if (c.companyId) {
-      await tx.deal.updateMany({ where: { companyId: c.companyId, deletedAt: null, stage: { in: ["new", "researched"] } }, data: { stage: "contacted" } });
-    }
+    await advanceCompanyDeals(tx, c.companyId, "contacted", ["new", "researched"], `Email sent to ${c.email}`);
     if (d.enrollmentId && d.stepNo) await advanceEnrollment(tx, d.enrollmentId, d.stepNo, sentAt);
     await logActivity(tx, sender, "send", "email", id, { status: "sending" }, { status: "sent", to: c.email, subject: rendered.subject, messageId });
   });

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Monitor, Smartphone, XCircle } from "lucide-react";
 import { Badge, Button, Card, CardHeader, Dialog, ErrorText, Field, Input, Select, Textarea, cn } from "@/components/ui";
 import { DraftStatusBadge, contactName } from "@/components/shared";
-import { RichEditor, type RichEditorHandle } from "@/components/rich-editor";
+import { RichEditor, hasCustomHtml, STRIP_WARNING, type RichEditorHandle } from "@/components/rich-editor";
 import { SchedulePicker } from "@/components/schedule-picker";
 import { api, errMsg, fmtDate } from "@/lib/client";
 
@@ -19,11 +19,15 @@ export interface WorkspaceProps {
   mailboxes: { id: string; address: string; fromName: string | null }[];
   templates: { id: string; name: string; kind: string; subject: string; bodyHtml: string; mode: "rich" | "plain" }[];
   mergeFields: { key: string; label: string }[];
+  /** whether "queue follow-ups" starts ticked */
+  followUpsDefault?: boolean;
   /** set when answering an inbound message: the draft is threaded and not cold */
   replyTo?: { id: string; subject: string; mailboxId: string | null; from: string | null; text: string | null } | null;
   draft: null | {
     id: string; subject: string; bodyHtml: string; mode: "rich" | "plain"; isCold: boolean; mailboxId: string | null; templateId: string | null;
     status: string; authorType: string; authorName: string; rejectionComment: string | null; scheduledAt: string | null; isMine: boolean; versions: Version[];
+    /** a first cold email: approving it can queue follow-ups */
+    firstColdEmail?: boolean;
   };
 }
 
@@ -57,7 +61,7 @@ export function ChecksList({ checks }: { checks: Check[] }) {
   );
 }
 
-export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields, draft, replyTo }: WorkspaceProps) {
+export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields, draft, replyTo, followUpsDefault }: WorkspaceProps) {
   const router = useRouter();
   const editorRef = useRef<RichEditorHandle>(null);
   const plainRef = useRef<HTMLTextAreaElement>(null);
@@ -69,6 +73,8 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
   const [subject, setSubject] = useState(draft?.subject ?? (replyTo ? (/^re:/i.test(replyTo.subject) ? replyTo.subject : `Re: ${replyTo.subject}`) : ""));
   const [body, setBody] = useState(draft?.bodyHtml ?? "");
   const [mode, setMode] = useState<"rich" | "plain">(draft?.mode ?? "plain");
+  // styled HTML (buttons, colours, tables) is edited as source: the visual editor would strip it
+  const [htmlView, setHtmlView] = useState(() => (draft?.mode ?? "plain") === "rich" && hasCustomHtml(draft?.bodyHtml ?? ""));
   const [isCold, setIsCold] = useState(draft?.isCold ?? !replyTo);
   const [mailboxId, setMailboxId] = useState(draft?.mailboxId ?? replyTo?.mailboxId ?? mailboxes[0]?.id ?? "");
   const [templateId, setTemplateId] = useState<string | null>(draft?.templateId ?? null);
@@ -113,7 +119,7 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
   }, [draft?.id, draft?.templateId, draft?.versions.length]);
 
   function insertToken(token: string) {
-    if (mode === "rich") editorRef.current?.insertText(token);
+    if (mode === "rich" && !htmlView) editorRef.current?.insertText(token);
     else {
       const ta = plainRef.current;
       if (!ta) return;
@@ -125,10 +131,14 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
     touch();
   }
 
-  function switchMode(m: "rich" | "plain") {
-    if (m === mode) return;
-    setBody(m === "plain" ? htmlToPlain(body) : plainToHtml(body));
-    setMode(m);
+  function switchView(v: "plain" | "rich" | "html") {
+    const current = mode === "plain" ? "plain" : htmlView ? "html" : "rich";
+    if (v === current) return;
+    if (v !== "html" && mode === "rich" && hasCustomHtml(body) && !confirm(STRIP_WARNING)) return;
+    if (v === "plain") setBody(htmlToPlain(body));
+    else if (mode === "plain") setBody(plainToHtml(body));
+    setMode(v === "plain" ? "plain" : "rich");
+    setHtmlView(v === "html");
     touch();
   }
 
@@ -216,6 +226,7 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
                     setSubject(t.subject);
                     setBody(t.bodyHtml);
                     setMode(t.mode);
+                    setHtmlView(t.mode === "rich" && hasCustomHtml(t.bodyHtml));
                   }
                   touch();
                 }}
@@ -231,11 +242,14 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
 
           <div className="mt-3 mb-1.5 flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-md bg-zinc-100 p-0.5 text-xs">
-              {(["plain", "rich"] as const).map((m) => (
-                <button key={m} type="button" disabled={!editable} onClick={() => switchMode(m)} className={cn("rounded px-2.5 py-1", mode === m ? "bg-white font-medium shadow-sm" : "text-muted-foreground")}>
-                  {m === "plain" ? "Plain text" : "Rich text"}
-                </button>
-              ))}
+              {(["plain", "rich", "html"] as const).map((v) => {
+                const on = v === "plain" ? mode === "plain" : v === "html" ? mode === "rich" && htmlView : mode === "rich" && !htmlView;
+                return (
+                  <button key={v} type="button" disabled={!editable} onClick={() => switchView(v)} className={cn("rounded px-2.5 py-1", on ? "bg-white font-medium shadow-sm" : "text-muted-foreground")}>
+                    {v === "plain" ? "Plain text" : v === "rich" ? "Rich text" : "HTML"}
+                  </button>
+                );
+              })}
             </div>
             {editable ? (
               <>
@@ -247,8 +261,8 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
                   <Select className="h-8 text-xs" value="" onChange={(e) => {
                     const s = snippets.find((x) => x.id === e.target.value);
                     if (!s) return;
-                    if (mode === "rich") editorRef.current?.insertHtml(s.bodyHtml);
-                    else insertToken(htmlToPlain(s.bodyHtml));
+                    if (mode === "rich" && !htmlView) editorRef.current?.insertHtml(s.bodyHtml);
+                    else insertToken(mode === "rich" ? s.bodyHtml : htmlToPlain(s.bodyHtml));
                     touch();
                   }}>
                     <option value="">Insert snippet…</option>
@@ -261,19 +275,21 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
               <input type="checkbox" checked={isCold} disabled={!editable} onChange={(e) => { setIsCold(e.target.checked); touch(); }} /> Cold email (adds unsubscribe line + address)
             </label>
           </div>
-          {mode === "rich" ? (
+          {mode === "rich" && !htmlView ? (
             <RichEditor ref={editorRef} value={body} editable={editable} onChange={(h) => { setBody(h); touch(); }} />
           ) : (
             <Textarea
               ref={plainRef}
-              rows={14}
+              rows={htmlView ? 18 : 14}
               disabled={!editable}
               value={body}
+              spellCheck={!htmlView}
               onChange={(e) => { setBody(e.target.value); touch(); }}
-              placeholder={"Hi {{first_name|there}},\n\n…"}
-              className="text-[14px] leading-relaxed"
+              placeholder={htmlView ? "<p>Hi {{first_name|there}},</p>" : "Hi {{first_name|there}},\n\n…"}
+              className={htmlView ? "font-mono text-[12.5px] leading-relaxed" : "text-[14px] leading-relaxed"}
             />
           )}
+          {htmlView ? <p className="mt-1.5 text-xs text-muted-foreground">This email has its own styling (buttons, colours or layout), so it opens as HTML to keep it exactly as written. The preview shows how it will look.</p> : null}
           <p className="mt-1.5 text-xs text-muted-foreground">Signature and compliance footer are added automatically. Fallbacks: {"{{first_name|there}}"}.</p>
         </Card>
 
@@ -301,7 +317,7 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
 
           {isAdmin && editable ? (
             <>
-              <Button variant="accent" title="Schedules it at the next time the sending rules allow" loading={busy === "approve"} disabled={errors > 0} onClick={() => act("approve", async () => {
+              <Button variant="accent" title="Schedules it at the next time the sending rules allow. Follow-ups are queued for a first cold email if they're on in Settings." loading={busy === "approve"} disabled={errors > 0} onClick={() => act("approve", async () => {
                 const id = await save();
                 await api(`/emails/${id}/approve`, { body: {} });
                 router.push(reviewing ? "/approvals" : `/emails/${id}`);
@@ -435,6 +451,7 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
         draftId={pickId}
         title="Approve and schedule"
         confirmLabel="Approve & schedule"
+        followUps={isCold && (draft ? draft.firstColdEmail : !replyTo) ? (followUpsDefault ?? true) : null}
         onConfirm={async (b) => {
           await api(`/emails/${pickId}/approve`, { body: b });
           setScheduleOpen(false);
