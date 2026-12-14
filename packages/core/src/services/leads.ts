@@ -3,7 +3,8 @@ import { prisma } from "../db";
 import { type Actor, requireScope } from "../actor";
 import { AppError } from "../errors";
 import { logActivity } from "../activity";
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
+import { join, queryRows, raw, sql, type SqlFragment } from "../sql";
 import type { Tx } from "../db";
 import { companyInput, contactInput, importRow, normalizeDomain, EMAIL_SOURCES, OUTSOURCING_SIGNALS, PLATFORMS, type ImportRow } from "../validation";
 import { withResearchDate } from "./companies";
@@ -318,50 +319,50 @@ export const leadQuery = z.object({
 export type LeadQuery = z.input<typeof leadQuery>;
 type ParsedLeadQuery = z.output<typeof leadQuery>;
 
-function categoryPredicate(key: string | undefined): Prisma.Sql {
-  if (!key || key === "all") return Prisma.sql`TRUE`;
+function categoryPredicate(key: string | undefined): SqlFragment {
+  if (!key || key === "all") return sql`TRUE`;
   if (key === "uncategorised") {
-    return Prisma.sql`(coalesce(co.segment, '') NOT IN (${Prisma.join(KNOWN_SEGMENTS)}) AND NOT (co.tags && ARRAY[${Prisma.join(LEAD_CATEGORIES.flatMap((c) => c.tags ?? []))}]::text[]))`;
+    return sql`(coalesce(co.segment, '') NOT IN (${join(KNOWN_SEGMENTS)}) AND NOT (co.tags && ARRAY[${join(LEAD_CATEGORIES.flatMap((c) => c.tags ?? []))}]::text[]))`;
   }
-  if (/^apollo-\d{4}-\d{2}$/.test(key)) return Prisma.sql`(${key} = ANY(co.tags))`;
+  if (/^apollo-\d{4}-\d{2}$/.test(key)) return sql`(${key} = ANY(co.tags))`;
   const c = LEAD_CATEGORIES.find((x) => x.key === key);
   if (!c) throw new AppError("bad_request", `Unknown category "${key}"`);
-  const parts: Prisma.Sql[] = [];
-  if (c.segments?.length) parts.push(Prisma.sql`co.segment IN (${Prisma.join(c.segments)})`);
-  if (c.tags?.length) parts.push(Prisma.sql`co.tags && ARRAY[${Prisma.join(c.tags)}]::text[]`);
-  return Prisma.sql`(${Prisma.join(parts, " OR ")})`;
+  const parts: SqlFragment[] = [];
+  if (c.segments?.length) parts.push(sql`co.segment IN (${join(c.segments)})`);
+  if (c.tags?.length) parts.push(sql`co.tags && ARRAY[${join(c.tags)}]::text[]`);
+  return sql`(${join(parts, " OR ")})`;
 }
 
 /** Filters on the company itself (everything except category, stage and the best contact's email status). */
-function companyFilters(q: ParsedLeadQuery): Prisma.Sql {
-  const w: Prisma.Sql[] = [Prisma.sql`co.deleted_at IS NULL`];
-  if (q.country?.length) w.push(Prisma.sql`lower(co.country) IN (${Prisma.join(q.country.map((c) => c.toLowerCase()))})`);
+function companyFilters(q: ParsedLeadQuery): SqlFragment {
+  const w: SqlFragment[] = [sql`co.deleted_at IS NULL`];
+  if (q.country?.length) w.push(sql`lower(co.country) IN (${join(q.country.map((c) => c.toLowerCase()))})`);
   if (q.size) {
     const [lo, hi] = SIZE_RANGE[q.size];
-    w.push(Prisma.sql`coalesce(co.team_size, nullif(substring(co.size from '\\d+'), '')::int) BETWEEN ${lo} AND ${hi}`);
+    w.push(sql`coalesce(co.team_size, nullif(substring(co.size from '\\d+'), '')::int) BETWEEN ${lo} AND ${hi}`);
   }
-  if (q.fitMin !== undefined) w.push(Prisma.sql`co.fit_score >= ${q.fitMin}`);
-  if (q.source) w.push(Prisma.sql`co.source = ${q.source}`);
-  if (q.tags?.length) w.push(Prisma.sql`co.tags && ARRAY[${Prisma.join(q.tags)}]::text[]`);
+  if (q.fitMin !== undefined) w.push(sql`co.fit_score >= ${q.fitMin}`);
+  if (q.source) w.push(sql`co.source = ${q.source}`);
+  if (q.tags?.length) w.push(sql`co.tags && ARRAY[${join(q.tags)}]::text[]`);
   if (q.hasLinkedin !== undefined) {
-    const has = Prisma.sql`(co.linkedin_url IS NOT NULL OR EXISTS (SELECT 1 FROM contacts x WHERE x.company_id = co.id AND x.deleted_at IS NULL AND x.linkedin_url IS NOT NULL))`;
-    w.push(q.hasLinkedin ? has : Prisma.sql`NOT ${has}`);
+    const has = sql`(co.linkedin_url IS NOT NULL OR EXISTS (SELECT 1 FROM contacts x WHERE x.company_id = co.id AND x.deleted_at IS NULL AND x.linkedin_url IS NOT NULL))`;
+    w.push(q.hasLinkedin ? has : sql`NOT ${has}`);
   }
   if (q.q) {
     const like = `%${q.q.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-    w.push(Prisma.sql`(co.name ILIKE ${like} OR co.domain ILIKE ${like} OR EXISTS (
+    w.push(sql`(co.name ILIKE ${like} OR co.domain ILIKE ${like} OR EXISTS (
       SELECT 1 FROM contacts x WHERE x.company_id = co.id AND x.deleted_at IS NULL
         AND (concat_ws(' ', x.first_name, x.last_name) ILIKE ${like} OR x.email ILIKE ${like} OR x.title ILIKE ${like})))`);
   }
-  return Prisma.join(w, " AND ");
+  return join(w, " AND ");
 }
 
 /**
  * The per-company rows with their stage. Aggregates are computed set-wise (one GROUP BY per table),
  * so the cost grows with the data, not with one query per company.
  */
-function leadRowsSql(where: Prisma.Sql) {
-  return Prisma.sql`
+function leadRowsSql(where: SqlFragment) {
+  return sql`
   WITH co AS (
     SELECT co.* FROM companies co WHERE ${where}
   ),
@@ -450,26 +451,26 @@ function leadRowsSql(where: Prisma.Sql) {
   )`;
 }
 
-function outerFilters(q: ParsedLeadQuery, opts: { stage: boolean; category: boolean }): Prisma.Sql {
-  const w: Prisma.Sql[] = [Prisma.sql`TRUE`];
-  if (opts.stage && q.stage?.length) w.push(Prisma.sql`stage IN (${Prisma.join(q.stage)})`);
-  if (q.emailStatus) w.push(q.emailStatus === "none" ? Prisma.sql`best_status IS NULL` : Prisma.sql`best_status = ${q.emailStatus}`);
-  return Prisma.join(w, " AND ");
+function outerFilters(q: ParsedLeadQuery, opts: { stage: boolean; category: boolean }): SqlFragment {
+  const w: SqlFragment[] = [sql`TRUE`];
+  if (opts.stage && q.stage?.length) w.push(sql`stage IN (${join(q.stage)})`);
+  if (q.emailStatus) w.push(q.emailStatus === "none" ? sql`best_status IS NULL` : sql`best_status = ${q.emailStatus}`);
+  return join(w, " AND ");
 }
 
-function orderBy(q: ParsedLeadQuery): Prisma.Sql {
+function orderBy(q: ParsedLeadQuery): SqlFragment {
   const desc = (q.dir ?? (["fit", "replies", "last_emailed"].includes(q.sort) ? "desc" : "asc")) === "desc";
-  const d = desc ? Prisma.sql`DESC` : Prisma.sql`ASC`;
-  const verifiedFirst = Prisma.sql`(best_status = 'valid') DESC NULLS LAST`;
+  const d = desc ? sql`DESC` : sql`ASC`;
+  const verifiedFirst = sql`(best_status = 'valid') DESC NULLS LAST`;
   switch (q.sort) {
-    case "company": return Prisma.sql`lower(name) ${d}, id`;
-    case "country": return Prisma.sql`country ${d} NULLS LAST, fit_score DESC NULLS LAST, id`;
-    case "size": return Prisma.sql`size_n ${d} NULLS LAST, id`;
-    case "stage": return Prisma.sql`array_position(ARRAY[${Prisma.join([...LEAD_STAGES])}]::text[], stage) ${d}, fit_score DESC NULLS LAST, id`;
-    case "last_emailed": return Prisma.sql`last_sent ${d} NULLS LAST, id`;
-    case "next_send": return Prisma.sql`least(next_send, follow_up_at) ${d} NULLS LAST, id`;
-    case "replies": return Prisma.sql`replies ${d}, last_sent DESC NULLS LAST, id`;
-    default: return Prisma.sql`fit_score ${d} NULLS LAST, ${verifiedFirst}, lower(name), id`;
+    case "company": return sql`lower(name) ${d}, id`;
+    case "country": return sql`country ${d} NULLS LAST, fit_score DESC NULLS LAST, id`;
+    case "size": return sql`size_n ${d} NULLS LAST, id`;
+    case "stage": return sql`array_position(ARRAY[${join([...LEAD_STAGES])}]::text[], stage) ${d}, fit_score DESC NULLS LAST, id`;
+    case "last_emailed": return sql`last_sent ${d} NULLS LAST, id`;
+    case "next_send": return sql`least(next_send, follow_up_at) ${d} NULLS LAST, id`;
+    case "replies": return sql`replies ${d}, last_sent DESC NULLS LAST, id`;
+    default: return sql`fit_score ${d} NULLS LAST, ${verifiedFirst}, lower(name), id`;
   }
 }
 
@@ -522,11 +523,11 @@ export type LeadRow = ReturnType<typeof toLead>;
 export async function listLeads(actor: Actor, input: unknown = {}) {
   requireScope(actor, "read");
   const q = leadQuery.parse(input);
-  const base = leadRowsSql(Prisma.sql`${companyFilters(q)} AND ${categoryPredicate(q.category)}`);
+  const base = leadRowsSql(sql`${companyFilters(q)} AND ${categoryPredicate(q.category)}`);
   const [rows, counts] = await Promise.all([
-    prisma.$queryRaw<LeadSqlRow[]>`${base}
+    queryRows<LeadSqlRow>(prisma, sql`${base}
       SELECT *, count(*) OVER () AS total FROM rows WHERE ${outerFilters(q, { stage: true, category: true })}
-      ORDER BY ${orderBy(q)} LIMIT ${q.limit} OFFSET ${q.offset}`,
+      ORDER BY ${orderBy(q)} LIMIT ${q.limit} OFFSET ${q.offset}`),
     stageCountsFor(q),
   ]);
   const total = rows.length ? Number(rows[0]!.total) : q.offset > 0 ? await countLeads(q) : 0;
@@ -534,17 +535,17 @@ export async function listLeads(actor: Actor, input: unknown = {}) {
 }
 
 async function countLeads(q: ParsedLeadQuery) {
-  const base = leadRowsSql(Prisma.sql`${companyFilters(q)} AND ${categoryPredicate(q.category)}`);
-  const [r] = await prisma.$queryRaw<{ n: bigint }[]>`${base} SELECT count(*) AS n FROM rows WHERE ${outerFilters(q, { stage: true, category: true })}`;
+  const base = leadRowsSql(sql`${companyFilters(q)} AND ${categoryPredicate(q.category)}`);
+  const [r] = await queryRows<{ n: bigint }>(prisma, sql`${base} SELECT count(*) AS n FROM rows WHERE ${outerFilters(q, { stage: true, category: true })}`);
   return Number(r?.n ?? 0);
 }
 
 /** Counts per stage for the current category and filters (ignoring the stage filter itself). */
 async function stageCountsFor(q: ParsedLeadQuery) {
-  const base = leadRowsSql(Prisma.sql`${companyFilters(q)} AND ${categoryPredicate(q.category)}`);
-  const rows = await prisma.$queryRaw<{ stage: LeadStage; n: bigint; bounced: bigint; not_interested: bigint }[]>`${base}
+  const base = leadRowsSql(sql`${companyFilters(q)} AND ${categoryPredicate(q.category)}`);
+  const rows = await queryRows<{ stage: LeadStage; n: bigint; bounced: bigint; not_interested: bigint }>(prisma, sql`${base}
     SELECT stage, count(*) AS n, count(*) FILTER (WHERE bounced) AS bounced, count(*) FILTER (WHERE not_interested) AS not_interested
-    FROM rows WHERE ${outerFilters(q, { stage: false, category: true })} GROUP BY stage`;
+    FROM rows WHERE ${outerFilters(q, { stage: false, category: true })} GROUP BY stage`);
   const out = Object.fromEntries(LEAD_STAGES.map((s) => [s, 0])) as Record<LeadStage, number>;
   for (const r of rows) out[r.stage] = Number(r.n);
   return out;
@@ -560,25 +561,25 @@ export async function leadStageCounts(actor: Actor, input: unknown = {}) {
 
 /** Count per category tab under the current filters (not the category or stage filter). */
 async function leadCategoryCounts(q: ParsedLeadQuery) {
-  const apolloTags = await prisma.$queryRaw<{ tag: string }[]>`
-    SELECT DISTINCT t AS tag FROM companies, unnest(tags) t WHERE deleted_at IS NULL AND t ~ '^apollo-[0-9]{4}-[0-9]{2}$' ORDER BY 1`;
+  const apolloTags = await queryRows<{ tag: string }>(prisma, sql`
+    SELECT DISTINCT t AS tag FROM companies, unnest(tags) t WHERE deleted_at IS NULL AND t ~ '^apollo-[0-9]{4}-[0-9]{2}$' ORDER BY 1`);
   const cats = [
     { key: "all", label: "All" },
     ...LEAD_CATEGORIES.map(({ key, label }) => ({ key, label })),
     ...apolloTags.map((t) => ({ key: t.tag, label: apolloLabel(t.tag) })),
     { key: "uncategorised", label: "Uncategorised" },
   ];
-  const cols = cats.map((c, i) => Prisma.sql`count(*) FILTER (WHERE ${categoryPredicate(c.key)}) AS ${Prisma.raw(`c${i}`)}`);
+  const cols = cats.map((c, i) => sql`count(*) FILTER (WHERE ${categoryPredicate(c.key)}) AS ${raw(`c${i}`)}`);
   const base = leadRowsSql(companyFilters(q));
-  const [r] = await prisma.$queryRaw<Record<string, bigint>[]>`${base}
-    SELECT ${Prisma.join(cols)} FROM rows co WHERE ${outerFilters(q, { stage: true, category: false })}`;
+  const [r] = await queryRows<Record<string, bigint>>(prisma, sql`${base}
+    SELECT ${join(cols)} FROM rows co WHERE ${outerFilters(q, { stage: true, category: false })}`);
   return cats.map((c, i) => ({ ...c, count: Number(r?.[`c${i}`] ?? 0) }));
 }
 
 /** One company's lead row (same fields as the list). */
 export async function getLeadRow(actor: Actor, companyId: string) {
   requireScope(actor, "read");
-  const rows = await prisma.$queryRaw<LeadSqlRow[]>`${leadRowsSql(Prisma.sql`co.deleted_at IS NULL AND co.id = ${companyId}`)} SELECT *, 1::bigint AS total FROM rows`;
+  const rows = await queryRows<LeadSqlRow>(prisma, sql`${leadRowsSql(sql`co.deleted_at IS NULL AND co.id = ${companyId}`)} SELECT *, 1::bigint AS total FROM rows`);
   if (!rows[0]) throw new AppError("not_found", "Company not found");
   return toLead(rows[0]);
 }
@@ -587,9 +588,9 @@ export async function getLeadRow(actor: Actor, companyId: string) {
 export async function leadFacets(actor: Actor) {
   requireScope(actor, "read");
   const [countries, sources, tags] = await Promise.all([
-    prisma.$queryRaw<{ v: string; n: bigint }[]>`SELECT country AS v, count(*) AS n FROM companies WHERE deleted_at IS NULL AND country IS NOT NULL GROUP BY 1 ORDER BY 2 DESC`,
-    prisma.$queryRaw<{ v: string; n: bigint }[]>`SELECT source AS v, count(*) AS n FROM companies WHERE deleted_at IS NULL AND source IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 50`,
-    prisma.$queryRaw<{ v: string; n: bigint }[]>`SELECT t AS v, count(*) AS n FROM companies, unnest(tags) t WHERE deleted_at IS NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 80`,
+    queryRows<{ v: string; n: bigint }>(prisma, sql`SELECT country AS v, count(*) AS n FROM companies WHERE deleted_at IS NULL AND country IS NOT NULL GROUP BY 1 ORDER BY 2 DESC`),
+    queryRows<{ v: string; n: bigint }>(prisma, sql`SELECT source AS v, count(*) AS n FROM companies WHERE deleted_at IS NULL AND source IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 50`),
+    queryRows<{ v: string; n: bigint }>(prisma, sql`SELECT t AS v, count(*) AS n FROM companies, unnest(tags) t WHERE deleted_at IS NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 80`),
   ]);
   const out = (r: { v: string; n: bigint }[]) => r.map((x) => ({ value: x.v, count: Number(x.n) }));
   return { countries: out(countries), sources: out(sources), tags: out(tags) };

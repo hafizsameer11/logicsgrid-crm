@@ -104,11 +104,10 @@ export function Workspace(props: {
               );
             })}
           </div>
+          <Filters params={params} facets={props.facets} onApply={go} onViews={() => setViewsOpen(true)} views={props.views} />
         </div>
         <TodayPanel today={props.today} />
       </div>
-
-      <Filters params={params} facets={props.facets} onApply={go} onViews={() => setViewsOpen(true)} views={props.views} />
 
       {notice ? (
         <div className="flex items-start justify-between gap-3 rounded-md border border-border bg-surface px-3 py-2 text-[13px]">
@@ -153,7 +152,7 @@ export function Workspace(props: {
                 </th>
                 <SortTh label="Company" k="company" params={params} href={href} />
                 <th>Segment</th>
-                <SortTh label="Location" k="country" params={params} href={href} />
+                <SortTh label="Country" k="country" params={params} href={href} />
                 <SortTh label="Size" k="size" params={params} href={href} />
                 <SortTh label="Fit" k="fit" params={params} href={href} />
                 <th>Best contact</th>
@@ -181,19 +180,19 @@ export function Workspace(props: {
                       }}
                     />
                   </td>
-                  <td className="max-w-[220px]">
+                  <td className="max-w-[190px]">
                     <div className="truncate font-medium">{l.name}</div>
                     <div className="truncate text-xs text-muted-foreground">{l.domain ?? "no website"}</div>
                   </td>
-                  <td className="max-w-[140px] truncate text-[12.5px] text-zinc-600">{l.segment ?? "–"}</td>
-                  <td className="whitespace-nowrap text-[12.5px]">{[l.country, l.city].filter(Boolean).join(" · ") || "–"}</td>
+                  <td className="max-w-[120px] truncate text-[12.5px] text-zinc-600" title={l.segment ?? undefined}>{l.segment ?? "–"}</td>
+                  <td className="whitespace-nowrap text-[12.5px]" title={l.city ?? undefined}>{l.country ?? "–"}</td>
                   <td className="whitespace-nowrap text-[12.5px] tabular-nums">{l.size ?? "–"}</td>
                   <td>
                     {l.fitScore === null ? <span className="text-zinc-400">–</span> : (
                       <span className={cn("inline-flex h-5 min-w-7 items-center justify-center rounded-[3px] px-1 font-mono text-[11.5px] tabular-nums", fitClass(l.fitScore))}>{l.fitScore}</span>
                     )}
                   </td>
-                  <td className="max-w-[180px]">
+                  <td className="max-w-[150px]">
                     {l.bestContact ? (
                       <>
                         <div className="truncate">{l.bestContact.name ?? "–"}{l.bestContact.isDecisionMaker ? <span className="ml-1 text-[11px] text-primary" title="Decision maker">DM</span> : null}</div>
@@ -201,10 +200,10 @@ export function Workspace(props: {
                       </>
                     ) : <span className="text-xs text-muted-foreground">No contact</span>}
                   </td>
-                  <td className="max-w-[220px]">
+                  <td className="max-w-[230px]">
                     {l.bestContact?.email ? (
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[12.5px]">{l.bestContact.email}</span>
+                        <span className="max-w-[140px] truncate text-[12.5px]" title={l.bestContact.email}>{l.bestContact.email}</span>
                         {l.bestContact.emailStatus ? <EmailStatusBadge status={l.bestContact.emailStatus} /> : <Badge tone="red">unusable</Badge>}
                       </div>
                     ) : <span className="text-xs text-muted-foreground">–</span>}

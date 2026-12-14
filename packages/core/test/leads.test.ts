@@ -331,3 +331,13 @@ describe("saved views, today, detail", () => {
     expect([...times].sort((a, b) => b - a)).toEqual(times);
   });
 });
+
+describe("sql builder", () => {
+  it("splices nested fragments and lists into numbered parameters", async () => {
+    const { sql, join, raw, compile } = await import("../src/sql");
+    const inner = sql`a = ${1} AND b IN (${join(["x", "y"])})`;
+    const [text, values] = compile(sql`SELECT ${raw("*")} FROM t WHERE ${inner} AND c = ${"z"} LIMIT ${5}`);
+    expect(text).toBe("SELECT * FROM t WHERE a = $1 AND b IN ($2, $3) AND c = $4 LIMIT $5");
+    expect(values).toEqual([1, "x", "y", "z", 5]);
+  });
+});

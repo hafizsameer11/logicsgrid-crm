@@ -1,4 +1,5 @@
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
+import { execute, join, queryRows, sql } from "../sql";
 import { z } from "zod";
 import { prisma } from "../db";
 import { type Actor, requireAdmin, requireScope } from "../actor";
@@ -103,8 +104,8 @@ export async function leadBulk(actor: Actor, input: unknown) {
       const tag = a.tag.toLowerCase();
       const n =
         a.action === "add_tag"
-          ? await prisma.$executeRaw`UPDATE companies SET tags = array_append(tags, ${tag}), updated_at = now() WHERE id IN (${Prisma.join(ids)}) AND NOT (${tag} = ANY(tags))`
-          : await prisma.$executeRaw`UPDATE companies SET tags = array_remove(tags, ${tag}), updated_at = now() WHERE id IN (${Prisma.join(ids)}) AND ${tag} = ANY(tags)`;
+          ? await execute(prisma, sql`UPDATE companies SET tags = array_append(tags, ${tag}), updated_at = now() WHERE id IN (${join(ids)}) AND NOT (${tag} = ANY(tags))`)
+          : await execute(prisma, sql`UPDATE companies SET tags = array_remove(tags, ${tag}), updated_at = now() WHERE id IN (${join(ids)}) AND ${tag} = ANY(tags)`);
       await prisma.$transaction((tx) => logActivity(tx, actor, a.action, "company", ids.length === 1 ? ids[0]! : null, null, { tag, companies: ids.length, changed: n }));
       return { changed: n, unchanged: ids.length - n };
     }
@@ -254,7 +255,7 @@ export async function leadsToday(actor: Actor) {
     mailboxStats(actor),
     prisma.emailDraft.count({ where: { deletedAt: null, status: { in: ["approved", "scheduled", "sending"] }, scheduledAt: { gte: start, lt: end } } }),
     // inbound replies nobody has answered: no email sent to that contact after it
-    prisma.$queryRaw<{ n: bigint }[]>`
+    queryRows<{ n: bigint }>(prisma, sql`
       SELECT count(*) AS n FROM messages m
       LEFT JOIN contacts c ON c.id = m.contact_id
       WHERE m.direction = 'inbound' AND NOT m.is_bounce
@@ -262,7 +263,7 @@ export async function leadsToday(actor: Actor) {
         AND (c.id IS NULL OR c.deleted_at IS NULL)
         AND NOT EXISTS (
           SELECT 1 FROM email_drafts d WHERE d.contact_id = m.contact_id AND d.deleted_at IS NULL AND d.status = 'sent'
-            AND d.sent_at > coalesce(m.sent_at, m.created_at))`,
+            AND d.sent_at > coalesce(m.sent_at, m.created_at))`),
     prisma.enrollment.count({ where: { status: "active", nextSendAt: { not: null, lt: end }, contact: { deletedAt: null } } }),
     prisma.emailDraft.count({ where: { deletedAt: null, status: "pending_approval", stepNo: { gt: 1 } } }),
   ]);
