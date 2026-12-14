@@ -4,6 +4,9 @@ import { reset, makeUsers } from "./helpers";
 import { createLead } from "../src/services/leads";
 import { startFollowUps } from "../src/services/followups";
 import { generateDueSteps } from "../src/services/sequences";
+import { getThread, linkMessageToContact, listInbox, processInbound } from "../src/services/inbox";
+import { getLeadRow } from "../src/services/leads";
+import { createMailbox } from "../src/services/mailboxes";
 
 let u: Awaited<ReturnType<typeof makeUsers>>;
 beforeEach(async () => {
@@ -54,5 +57,51 @@ describe("start follow-ups on a sent email", () => {
   it("is admin only", async () => {
     const { draft } = await sentEmail(1);
     await expect(startFollowUps(u.memberA, draft.id)).rejects.toThrow(/admin/);
+  });
+});
+
+describe("replies from someone who isn't a contact yet", () => {
+  async function setup() {
+    const mb = await createMailbox(u.adminA, { address: "me@send.example", username: "me@send.example", password: "pw-123456" });
+    const { contactId, draft } = await sentEmail(1);
+    await startFollowUps(u.adminA, draft.id);
+    return { mb, contactId };
+  }
+
+  it("keeps a colleague's reply at a known company, stops its follow-ups and moves the lead to replied", async () => {
+    const { mb, contactId } = await setup();
+    const co = await prisma.contact.findUniqueOrThrow({ where: { id: contactId } });
+    const msg = await processInbound(mb.id, { from: "maria@spark.example", subject: "Re: Dev capacity", text: "Cesar passed this on. Happy to chat next week.", messageId: "<col@spark>" });
+    expect(msg).toBeTruthy();
+    expect(msg!.contactId).toBeNull();
+    expect(msg!.companyId).toBe(co.companyId);
+    expect((await prisma.enrollment.findFirstOrThrow({ where: { contactId } })).status).toBe("replied");
+    expect((await getLeadRow(u.adminA, co.companyId!)).stage).toBe("interested");
+    const inbox = await listInbox(u.adminA, {});
+    expect(inbox.messages[0]!.company?.id).toBe(co.companyId);
+    const t = await getThread(u.adminA, msg!.id);
+    expect(t.company?.contacts.map((c) => c.email)).toEqual(["cesar@spark.example"]);
+  });
+
+  it("still ignores free-mail senders and unknown domains", async () => {
+    const { mb } = await setup();
+    expect(await processInbound(mb.id, { from: "someone@gmail.com", subject: "Hi", text: "x", messageId: "<g@x>" })).toBeNull();
+    expect(await processInbound(mb.id, { from: "a@unknown.example", subject: "Hi", text: "x", messageId: "<u@x>" })).toBeNull();
+  });
+
+  it("links the reply to a new contact (and other mail from that address), or to an existing one", async () => {
+    const { mb, contactId } = await setup();
+    const co = await prisma.contact.findUniqueOrThrow({ where: { id: contactId } });
+    const a = await processInbound(mb.id, { from: "maria@spark.example", subject: "Re: Dev capacity", text: "Tell me more", messageId: "<a@spark>" });
+    await processInbound(mb.id, { from: "maria@spark.example", subject: "One more thing", text: "And pricing?", messageId: "<b@spark>" });
+    const r = await linkMessageToContact(u.adminA, a!.id, { create: { firstName: "Maria", title: "Ops" } });
+    expect(r.messagesLinked).toBe(2);
+    const maria = await prisma.contact.findUniqueOrThrow({ where: { id: r.contactId } });
+    expect(maria).toMatchObject({ email: "maria@spark.example", companyId: co.companyId, firstName: "Maria", emailStatus: "valid" });
+    await expect(linkMessageToContact(u.adminA, a!.id, { contactId })).rejects.toThrow(/already linked/);
+
+    const b = await processInbound(mb.id, { from: "ops@spark.example", subject: "Re", text: "x", messageId: "<c@spark>" });
+    await linkMessageToContact(u.adminA, b!.id, { contactId });
+    expect((await prisma.message.findUniqueOrThrow({ where: { id: b!.id } })).contactId).toBe(contactId);
   });
 });

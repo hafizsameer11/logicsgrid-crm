@@ -242,6 +242,8 @@ export const routes: RouteDef[] = [
   /* ---------- inbox ---------- */
   { method: "GET", path: "/inbox", tag: "Inbox", scope: "read", summary: "Replies and bounces from leads", query: core.inboxQuery,
     handler: ({ actor, query }) => core.listInbox(actor, q(query)) },
+  { method: "POST", path: "/inbox/{id}/link", tag: "Inbox", scope: "write", summary: "Link a reply from someone who isn't a contact yet: { contactId } or { create: { firstName, lastName, title } }",
+    body: core.linkMessageInput, handler: ({ actor, params, body }) => core.linkMessageToContact(actor, params.id!, body) },
   { method: "GET", path: "/inbox/{id}", tag: "Inbox", scope: "read", summary: "A reply with its whole thread",
     handler: ({ actor, params }) => core.getThread(actor, params.id!) },
   { method: "POST", path: "/inbox/{id}/classify", tag: "Inbox", scope: "write", summary: "Set a reply's classification",

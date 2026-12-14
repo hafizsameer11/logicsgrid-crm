@@ -9,6 +9,8 @@ import { fetchNewMessages } from "../email/imap";
 import { mailboxCredentials } from "./mailboxes";
 import { markContactUndeliverable } from "./bounces";
 import { stopContactEnrollments } from "./sequences";
+import { isFreeMail } from "./leads";
+import { createContact } from "./contacts";
 
 export const CLASSIFICATIONS = ["interested", "not_now", "not_interested", "unsubscribe", "out_of_office", "bounce", "other"] as const;
 export type Classification = (typeof CLASSIFICATIONS)[number];
@@ -111,6 +113,12 @@ export async function processInbound(mailboxId: string, m: InboundMail) {
       }
     }
   }
+  if (!contactId && !bounce) {
+    // someone we haven't got as a contact, writing from a company we know (a colleague answering, say):
+    // keep it, tied to the company, so it can be linked to a contact from the inbox
+    const companyId = await companyForSender(m.from);
+    if (companyId) return storeCompanyReply(mailboxId, m, messageIdHeader, companyId, original);
+  }
   if (!contactId) return null; // not a lead: leave it in the mailbox, don't import
 
   const classification = classify(m);
@@ -144,6 +152,102 @@ export async function processInbound(mailboxId: string, m: InboundMail) {
     await logActivity(tx, syncer, "receive", "message", msg.id, null, { from: m.from, subject: m.subject, classification, contactId });
     await applyClassificationEffects(tx, contactId, classification, m.subject);
     return msg;
+  });
+}
+
+/** The company whose domain the sender writes from (not for free-mail addresses). */
+async function companyForSender(from: string): Promise<string | null> {
+  const domain = from.split("@")[1]?.toLowerCase().trim();
+  if (!domain || isFreeMail(from)) return null;
+  const candidates = [domain, domain.replace(/^www\./, "")];
+  // mail.acme.co.uk -> acme.co.uk as a fallback
+  const parts = domain.split(".");
+  if (parts.length > 2) candidates.push(parts.slice(1).join("."));
+  const co = await prisma.company.findFirst({ where: { domain: { in: candidates }, deletedAt: null }, orderBy: { createdAt: "asc" }, select: { id: true } });
+  return co?.id ?? null;
+}
+
+async function storeCompanyReply(
+  mailboxId: string,
+  m: InboundMail,
+  messageIdHeader: string,
+  companyId: string,
+  original: { threadId: string | null; messageIdHeader: string | null } | null,
+) {
+  const classification = classify(m);
+  return prisma.$transaction(async (tx) => {
+    const msg = await tx.message.create({
+      data: {
+        contactId: null,
+        companyId,
+        mailboxId,
+        direction: "inbound",
+        subject: m.subject,
+        bodyText: m.text,
+        bodyHtml: m.html ?? null,
+        messageIdHeader,
+        inReplyTo: m.inReplyTo ?? null,
+        references: m.references?.join(" ") || null,
+        threadId: original?.threadId ?? original?.messageIdHeader ?? messageIdHeader,
+        classification,
+        classifiedBy: "rules",
+        fromAddress: m.from,
+        toAddress: m.to ?? null,
+        isBounce: false,
+        imapUid: m.uid ?? null,
+        sentAt: m.date ?? new Date(),
+      },
+    });
+    await logActivity(tx, syncer, "receive", "message", msg.id, null, { from: m.from, subject: m.subject, classification, companyId, unknownSender: true });
+    if (classification !== "out_of_office") {
+      // someone at the company answered: don't keep following up with their colleague
+      const enrolled = await tx.enrollment.findMany({ where: { status: { in: ["active", "paused"] }, contact: { companyId } }, select: { contactId: true } });
+      for (const e of new Set(enrolled.map((x) => x.contactId))) await stopContactEnrollments(tx, e, "replied", `${m.from} replied for the company`, true);
+      if (classification === "not_interested") {
+        await advanceCompanyDeals(tx, companyId, "lost", ["new", "researched", "contacted", "replied"], `${m.from} replied: not interested`, { lostReason: "not_interested" });
+      } else if (classification !== "unsubscribe") {
+        await advanceCompanyDeals(tx, companyId, "replied", ["new", "researched", "contacted"], `Reply from ${m.from}`);
+      }
+      await tx.task.create({ data: { companyId, text: `Reply from ${m.from} (not a contact yet): “${m.subject.slice(0, 80)}”. Link it to a contact in the inbox.`, dueAt: new Date(), createdBy: "Inbox sync" } });
+    }
+    return msg;
+  });
+}
+
+export const linkMessageInput = z.union([
+  z.object({ contactId: z.string().min(1) }),
+  z.object({ create: z.object({ firstName: z.string().trim().max(100).optional(), lastName: z.string().trim().max(100).optional(), title: z.string().trim().max(200).optional() }) }),
+]);
+
+/**
+ * Tie a reply from an unknown sender to a contact: an existing one, or a new contact at that company with
+ * the sender's address. Other unlinked mail from the same address is linked too.
+ */
+export async function linkMessageToContact(actor: Actor, messageId: string, input: unknown) {
+  requireScope(actor, "write");
+  const body = linkMessageInput.parse(input);
+  const m = await prisma.message.findUnique({ where: { id: messageId } });
+  if (!m || m.direction !== "inbound") notFound("Reply");
+  if (m.contactId) throw new AppError("rule_violation", "This reply is already linked to a contact");
+  let contactId: string;
+  if ("contactId" in body) {
+    const c = await prisma.contact.findFirst({ where: { id: body.contactId, deletedAt: null } });
+    if (!c) notFound("Contact");
+    contactId = c.id;
+  } else {
+    if (!m.fromAddress) throw new AppError("rule_violation", "This reply has no sender address");
+    const existing = await prisma.contact.findFirst({ where: { email: m.fromAddress, deletedAt: null } });
+    contactId = existing
+      ? existing.id
+      : (await createContact(actor, { ...body.create, email: m.fromAddress, companyId: m.companyId, emailSource: "other", emailStatus: "valid" })).id;
+  }
+  return prisma.$transaction(async (tx) => {
+    const r = await tx.message.updateMany({
+      where: { contactId: null, direction: "inbound", OR: [{ id: messageId }, ...(m.fromAddress ? [{ fromAddress: m.fromAddress }] : [])] },
+      data: { contactId, companyId: null },
+    });
+    await logActivity(tx, actor, "link_reply", "message", messageId, { contactId: null, companyId: m.companyId }, { contactId, messagesLinked: r.count });
+    return { contactId, messagesLinked: r.count };
   });
 }
 
@@ -231,7 +335,7 @@ export async function listInbox(actor: Actor, input: unknown = {}) {
       orderBy: [{ sentAt: "desc" }, { id: "desc" }],
       take: q.limit,
       skip: q.offset,
-      include: { contact: { include: { company: true } }, mailbox: { select: { address: true } } },
+      include: { contact: { include: { company: true } }, company: { select: { id: true, name: true } }, mailbox: { select: { address: true } } },
     }),
     prisma.message.groupBy({ by: ["classification"], where: { direction: "inbound" }, _count: true }),
   ]);
@@ -252,6 +356,8 @@ export async function listInbox(actor: Actor, input: unknown = {}) {
       threadId: m.threadId,
       mailbox: m.mailbox?.address ?? null,
       contact: m.contact ? { id: m.contact.id, name: [m.contact.firstName, m.contact.lastName].filter(Boolean).join(" ") || m.contact.email, company: m.contact.company?.name ?? null } : null,
+      /** set when the sender isn't a contact yet but writes from a known company's domain */
+      company: !m.contact && m.company ? m.company : null,
     })),
   };
 }
@@ -266,6 +372,13 @@ export async function getThread(actor: Actor, messageId: string) {
     include: { mailbox: { select: { id: true, address: true } } },
   });
   const contact = m.contactId ? await prisma.contact.findUnique({ where: { id: m.contactId }, include: { company: true } }) : null;
+  // an unlinked reply from a known company: offer its contacts to link to
+  const company = !contact && m.companyId
+    ? await prisma.company.findFirst({
+        where: { id: m.companyId, deletedAt: null },
+        select: { id: true, name: true, domain: true, contacts: { where: { deletedAt: null }, select: { id: true, firstName: true, lastName: true, email: true } } },
+      })
+    : null;
   const replies = await prisma.emailDraft.findMany({
     where: { inReplyToId: { in: thread.map((t) => t.id) }, deletedAt: null, status: { not: "sent" } },
     select: { id: true, status: true, subject: true, updatedAt: true },
@@ -275,6 +388,7 @@ export async function getThread(actor: Actor, messageId: string) {
   }
   return {
     contact,
+    company,
     messages: thread.map((t) => ({
       id: t.id,
       direction: t.direction,

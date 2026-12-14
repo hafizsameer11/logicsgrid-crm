@@ -40,7 +40,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
                   <span className={cn("h-1.5 w-1.5 rounded-full", m.read ? "bg-transparent" : "bg-primary")} />
                   <span className="min-w-0">
                     <span className={cn("block truncate", m.read ? "text-zinc-700" : "font-medium text-zinc-900")}>{m.contact?.name ?? m.from}</span>
-                    <span className="block truncate text-[12px] text-zinc-500">{m.contact?.company ?? m.from}</span>
+                    <span className="block truncate text-[12px] text-zinc-500">{m.contact?.company ?? (m.company ? <>{m.company.name} <span className="text-[#8a4b0b]">· not a contact yet</span></> : m.from)}</span>
                   </span>
                   <span className="min-w-0 truncate text-[12.5px]">
                     <span className={m.read ? "text-zinc-700" : "font-medium text-zinc-900"}>{m.subject}</span>

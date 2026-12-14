@@ -4,7 +4,7 @@ import { requirePageActor } from "@/lib/session";
 import { Card, CardHeader, PageHeader } from "@/components/ui";
 import { DraftStatusBadge, ClassificationBadge } from "@/components/shared";
 import { fmtDate, cn } from "@/lib/format";
-import { ThreadActions } from "./actions";
+import { LinkContact, ThreadActions } from "./actions";
 
 export default async function ThreadPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -40,6 +40,8 @@ export default async function ThreadPage({ params }: { params: Promise<{ id: str
                   {t.contact.company ? <Link href={`/companies/${t.contact.company.id}`} className="block text-zinc-600 hover:underline">{t.contact.company.name}</Link> : null}
                   {t.contact.unsubscribed ? <div className="text-destructive">Unsubscribed</div> : null}
                 </>
+              ) : t.company ? (
+                <LinkContact messageId={current.id} from={current.from} company={t.company} />
               ) : <span className="text-zinc-500">Not matched to a contact.</span>}
             </div>
           </Card>
