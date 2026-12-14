@@ -12,7 +12,7 @@ beforeEach(async () => {
 describe("MCP tools", () => {
   it("exposes the full tool set with descriptions", () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ["add_contact", "set_fit_scores", "get_draft", "update_draft", "verify_email", "add_note", "bulk_import", "classify_reply", "create_lead", "create_task", "delete_records", "draft_email", "enroll_in_sequence", "get_approval_status", "get_company", "get_contact", "get_schedule", "get_stats", "get_thread", "list_inbox", "list_sequences", "list_templates", "move_deal_stage", "preview_send_time", "search_leads", "send_email", "update_lead"].sort(),
+      ["add_contact", "list_leads", "lead_stage_counts", "bulk_create_drafts", "set_fit_scores", "get_draft", "update_draft", "verify_email", "add_note", "bulk_import", "classify_reply", "create_lead", "create_task", "delete_records", "draft_email", "enroll_in_sequence", "get_approval_status", "get_company", "get_contact", "get_schedule", "get_stats", "get_thread", "list_inbox", "list_sequences", "list_templates", "move_deal_stage", "preview_send_time", "search_leads", "send_email", "update_lead"].sort(),
     );
     for (const t of tools) expect(t.description.length).toBeGreaterThan(30);
   });

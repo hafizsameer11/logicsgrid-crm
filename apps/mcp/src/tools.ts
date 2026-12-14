@@ -96,6 +96,60 @@ export const tools: ToolDef[] = [
     },
   },
   {
+    name: "list_leads",
+    description:
+      "The Leads workspace: companies with their outreach stage (excluded, do_not_contact, interested, replied, in_sequence, emailed, queued, awaiting_approval, drafted, ready, ready_risky, needs_contact), best contact, last emailed, next send, replies and follow-up step. Use it to pick who to email next: e.g. stage ready, category design, fitMin 80. Category is hiring, design, marketing, web, white_label, apollo-YYYY-MM, uncategorised or all. Default sort: fit score, verified email first. Page with offset.",
+    input: {
+      category: z.string().optional(),
+      stage: z.array(z.enum(core.LEAD_STAGES)).optional(),
+      country: z.array(z.string()).optional(),
+      size: z.enum(core.SIZE_BANDS).optional(),
+      fitMin: z.number().int().min(0).max(100).optional(),
+      emailStatus: z.enum(["valid", "risky", "unverified", "invalid", "bounced", "none"]).optional(),
+      source: z.string().optional(),
+      tags: z.array(z.string()).optional().describe("Companies with any of these tags"),
+      hasLinkedin: z.boolean().optional(),
+      q: z.string().optional().describe("Company, domain, or a person's name or email"),
+      sort: z.enum(core.LEAD_SORTS).optional(),
+      dir: z.enum(["asc", "desc"]).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().min(0).optional(),
+    },
+    run: async (actor, a) => {
+      const r = await core.listLeads(actor, { ...a, limit: (a.limit as number) ?? 25 });
+      return { total: r.total, offset: r.offset, limit: r.limit, stageCounts: r.stageCounts, leads: r.items };
+    },
+  },
+  {
+    name: "lead_stage_counts",
+    description: "How many leads are in each outreach stage and each category tab, under optional filters (same as list_leads). Use it for a quick overview before list_leads.",
+    input: {
+      category: z.string().optional(),
+      country: z.array(z.string()).optional(),
+      fitMin: z.number().int().min(0).max(100).optional(),
+      tags: z.array(z.string()).optional(),
+      emailStatus: z.enum(["valid", "risky", "unverified", "invalid", "bounced", "none"]).optional(),
+    },
+    run: (actor, a) => core.leadStageCounts(actor, a),
+  },
+  {
+    name: "bulk_create_drafts",
+    description:
+      "Write one draft per company, to its best contact (decision maker first, then verified email), from a template. Fills {{firstName}}, {{company}}, {{customLine}} and the other merge fields. Skips, and reports how many and why: no usable email, unsubscribed/bounced, excluded, already emailed or in progress (unless includeContacted), or a merge field with no value. Pass companyIds, or a list_leads-style query to take every match. submit: true also puts each draft in the approval queue. Nothing sends without an admin's approval.",
+    input: {
+      templateId: z.string(),
+      companyIds: z.array(z.string()).max(5000).optional(),
+      query: z.record(z.unknown()).optional(),
+      mailboxId: z.string().optional(),
+      submit: z.boolean().optional(),
+      includeContacted: z.boolean().optional(),
+    },
+    run: async (actor, a) => {
+      const r = await core.leadBulk(actor, { action: "create_drafts", ...a });
+      return r;
+    },
+  },
+  {
     name: "get_company",
     description: "Full company record: contacts, deals, notes, open tasks and recent timeline.",
     input: { id: z.string() },

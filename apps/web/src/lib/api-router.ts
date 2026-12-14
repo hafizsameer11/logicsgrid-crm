@@ -32,6 +32,13 @@ const page = (query: URLSearchParams) => ({
   offset: query.get("offset") ? Number(query.get("offset")) : undefined,
 });
 
+/** Query string → Leads query (repeated keys such as ?stage=a&stage=b become a list). */
+const leadParams = (query: URLSearchParams) => {
+  const out: Record<string, string> = {};
+  for (const k of new Set(query.keys())) out[k] = query.getAll(k).join(",");
+  return out;
+};
+
 export const routes: RouteDef[] = [
   /* ---------- leads ---------- */
   { method: "GET", path: "/companies", tag: "Companies", scope: "read", summary: "List companies with filters", query: core.leadSearch,
@@ -71,6 +78,24 @@ export const routes: RouteDef[] = [
   { method: "GET", path: "/timeline", tag: "Leads", scope: "read", summary: "Activity timeline for a contact or company",
     query: z.object({ contactId: z.string().optional(), companyId: z.string().optional() }),
     handler: ({ actor, query }) => core.timeline(actor, { contactId: query.get("contactId") ?? undefined, companyId: query.get("companyId") ?? undefined }) },
+
+  /* ---------- leads workspace ---------- */
+  { method: "GET", path: "/leads", tag: "Leads", scope: "read",
+    summary: "Leads with their outreach stage. Filters: category, stage (comma list), country, size, fitMin, emailStatus, source, tags, hasLinkedin, q; sort, dir; limit, offset. Returns { items, total, limit, offset, stageCounts }",
+    query: core.leadQuery, handler: ({ actor, query }) => core.listLeads(actor, leadParams(query)) },
+  { method: "GET", path: "/leads/counts", tag: "Leads", scope: "read", summary: "Lead counts per stage and per category tab, under the same filters",
+    query: core.leadQuery.omit({ limit: true, offset: true, sort: true, dir: true }), handler: ({ actor, query }) => core.leadStageCounts(actor, leadParams(query)) },
+  { method: "GET", path: "/leads/today", tag: "Leads", scope: "read", summary: "Room left today under warm-up caps, queued for today, replies to answer, follow-ups due",
+    handler: ({ actor }) => core.leadsToday(actor) },
+  { method: "POST", path: "/leads/bulk", tag: "Leads", scope: "write",
+    summary: "Bulk action on companyIds or every lead matching `query`: create_drafts, submit, add_tag, remove_tag, exclude, include, set_fit, export",
+    body: core.leadBulkInput, handler: ({ actor, body }) => core.leadBulk(actor, body) },
+  { method: "GET", path: "/leads/views", tag: "Leads", scope: "read", summary: "Saved views", handler: ({ actor }) => core.listSavedViews(actor) },
+  { method: "POST", path: "/leads/views", tag: "Leads", scope: "write", summary: "Save a filter combination by name (same name overwrites)", body: core.savedViewInput,
+    handler: ({ actor, body }) => core.saveView(actor, body) },
+  { method: "DELETE", path: "/leads/views/{id}", tag: "Leads", scope: "write", summary: "Delete a saved view", handler: ({ actor, params }) => core.deleteSavedView(actor, params.id!) },
+  { method: "GET", path: "/leads/{id}", tag: "Leads", scope: "read", summary: "One lead: stage, company, contacts, notes and one timeline of emails, replies and follow-ups",
+    handler: ({ actor, params }) => core.leadDetail(actor, params.id!) },
 
   /* ---------- deals ---------- */
   { method: "GET", path: "/deals", tag: "Deals", scope: "read", summary: "List deals",
