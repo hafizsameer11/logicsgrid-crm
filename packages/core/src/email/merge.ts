@@ -38,6 +38,11 @@ export function mergeContext(contact: MergeContact, extra: MergeContext = {}): M
     country: contact.company?.country,
     segment: contact.company?.segment,
     custom_line: contact.customLine,
+    // camelCase spellings used in some templates: {{firstName}}, {{customLine}}
+    firstname: contact.firstName,
+    lastname: contact.lastName,
+    fullname: [contact.firstName, contact.lastName].filter(Boolean).join(" ") || null,
+    customline: contact.customLine,
     ...extra,
   };
 }

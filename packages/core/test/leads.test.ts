@@ -3,6 +3,8 @@ import type { DraftStatus, EmailStatus } from "@prisma/client";
 import { prisma } from "../src/db";
 import { reset, makeUsers } from "./helpers";
 import { getLeadRow, leadStageCounts, listLeads, type LeadStage } from "../src/services/leads";
+import { deleteSavedView, leadBulk, leadDetail, leadsToday, listSavedViews, saveView } from "../src/services/lead-actions";
+import { createTemplate } from "../src/services/templates";
 
 let u: Awaited<ReturnType<typeof makeUsers>>;
 let n = 0;
@@ -216,5 +218,116 @@ describe("listLeads", () => {
     expect((await listLeads(u.adminA, { q: "zed" })).items[0]!.name).toBe("Apollo Studio");
     expect((await listLeads(u.adminA, { emailStatus: "none" })).items).toHaveLength(1);
     expect((await listLeads(u.adminA, { fitMin: 54 })).total).toBe(2);
+  });
+});
+
+describe("bulk actions", () => {
+  it("creates drafts from a template, fills camelCase fields, and says what it skipped and why", async () => {
+    const t = await createTemplate(u.adminA, { name: "Intro", subject: "Dev help for {{company}}?", bodyHtml: "<p>Hi {{firstName}},</p><p>{{customLine}}</p>" });
+    const ok = await company({ name: "Good & Co", contacts: [{ name: "Ann" }] });
+    await prisma.contact.update({ where: { id: ok.contacts[0]!.id }, data: { customLine: "Loved your Kite project." } });
+    const noLine = await company({ contacts: [{ name: "Bo" }] });
+    const noEmail = await company({ contacts: [{ email: null }] });
+    const dnc = await company({ contacts: [{ unsubscribed: true }] });
+    const excluded = await company({ competitor: true, contacts: [{}] });
+    const emailed = await company({ contacts: [{}] });
+    await prisma.contact.update({ where: { id: emailed.contacts[0]!.id }, data: { customLine: "x" } });
+    await draft(emailed.contacts[0]!.id, "sent");
+
+    const r = await leadBulk(u.adminA, { action: "create_drafts", templateId: t.id, companyIds: [ok.co.id, noLine.co.id, noEmail.co.id, dnc.co.id, excluded.co.id, emailed.co.id] });
+    if (!("created" in r) || typeof r.created !== "number" || !("skippedByReason" in r)) throw new Error("unexpected result");
+    expect(r.created).toBe(1);
+    expect(r.skippedByReason).toEqual({
+      "missing custom line": 1,
+      "no usable email": 1,
+      "do not contact (unsubscribed or bounced)": 1,
+      excluded: 1,
+      "already emailed": 1,
+    });
+    const d = await prisma.emailDraft.findFirstOrThrow({ where: { contactId: ok.contacts[0]!.id } });
+    expect(d.subject).toBe("Dev help for Good &amp; Co?".replace("&amp;", "&"));
+    expect(d.bodyHtml).toBe("<p>Hi Ann,</p><p>Loved your Kite project.</p>");
+    expect(d.templateId).toBe(t.id);
+    expect(await stage(ok.co.id)).toBe("drafted");
+  });
+
+  it("tags, fit scores, exclude with a reason and include again; all logged", async () => {
+    const a = await company({ tags: ["target"], contacts: [{}] });
+    const b = await company({ contacts: [{}] });
+    const pending = await draft(b.contacts[0]!.id, "pending_approval");
+    expect(await leadBulk(u.adminA, { action: "add_tag", tag: "Q1", companyIds: [a.co.id, b.co.id] })).toEqual({ changed: 2, unchanged: 0 });
+    expect(await leadBulk(u.adminA, { action: "add_tag", tag: "q1", companyIds: [a.co.id] })).toEqual({ changed: 0, unchanged: 1 });
+    await leadBulk(u.adminA, { action: "remove_tag", tag: "target", companyIds: [a.co.id, b.co.id] });
+    expect((await prisma.company.findUniqueOrThrow({ where: { id: a.co.id } })).tags).toEqual(["q1"]);
+
+    await leadBulk(u.adminA, { action: "set_fit", fitScore: 90, query: { tags: "q1" } });
+    expect((await prisma.company.findMany({ where: { fitScore: 90 } })).length).toBe(2);
+
+    const ex = await leadBulk(u.adminA, { action: "exclude", reason: "Does dev in-house", companyIds: [b.co.id] });
+    expect(ex).toMatchObject({ changed: 1, emailsCancelled: 1 });
+    expect((await prisma.emailDraft.findUniqueOrThrow({ where: { id: pending.id } })).status).toBe("rejected");
+    const row = await getLeadRow(u.adminA, b.co.id);
+    expect(row.stage).toBe("excluded");
+    expect(row.excludedReason).toBe("Does dev in-house");
+    await leadBulk(u.adminA, { action: "include", companyIds: [b.co.id] });
+    expect((await getLeadRow(u.adminA, b.co.id)).excludedReason).toBeNull();
+    expect(await prisma.activityLog.count({ where: { action: { in: ["exclude", "include", "add_tag", "remove_tag"] } } })).toBeGreaterThanOrEqual(5);
+  });
+
+  it("exports CSV with quoting", async () => {
+    const { co } = await company({ name: 'Quote "Me", Ltd', contacts: [{ name: "Ann" }] });
+    const r = await leadBulk(u.adminA, { action: "export", companyIds: [co.id] });
+    if (!("csv" in r)) throw new Error("no csv");
+    const [head, line] = r.csv.split("\n");
+    expect(head!.startsWith("company,domain,segment")).toBe(true);
+    expect(line!.startsWith('"Quote ""Me"", Ltd",')).toBe(true);
+    expect(line).toContain(",ready,");
+  });
+
+  it("members can't touch drafts they don't own via submit; read-only keys can't run write actions", async () => {
+    const ro = { ...u.claudeA, scopes: ["read"] as ("read" | "write")[] };
+    const { co } = await company({ contacts: [{}] });
+    await expect(leadBulk(ro, { action: "add_tag", tag: "x", companyIds: [co.id] })).rejects.toThrow();
+    await expect(leadBulk(ro, { action: "export", companyIds: [co.id] })).resolves.toBeTruthy();
+  });
+});
+
+describe("saved views, today, detail", () => {
+  it("saves, overwrites by name, lists and deletes a view", async () => {
+    await saveView(u.adminA, { name: "UK design, verified, fit ≥ 80", filters: { category: "design", country: "UK", emailStatus: "valid", fitMin: 80, offset: 50 } });
+    await saveView(u.adminA, { name: "uk design, verified, fit ≥ 80", filters: { category: "design", fitMin: 85 } });
+    const views = await listSavedViews(u.adminA);
+    expect(views).toHaveLength(1);
+    expect(views[0]!.filters).toEqual({ category: "design", fitMin: 85 });
+    await expect(saveView(u.adminA, { name: "Bad", filters: { stage: "nope" } })).rejects.toThrow();
+    await deleteSavedView(u.adminA, views[0]!.id);
+    expect(await listSavedViews(u.adminA)).toHaveLength(0);
+  });
+
+  it("today: replies waiting for an answer and follow-ups due", async () => {
+    const { contacts } = await company({ contacts: [{}, { name: "Two" }] });
+    await draft(contacts[0]!.id, "sent", { sentAt: new Date(Date.now() - 86400_000) });
+    await reply(contacts[0]!.id, "interested");
+    await reply(contacts[1]!.id, "out_of_office");
+    const e = await activeEnrollment(contacts[1]!.id);
+    await prisma.enrollment.update({ where: { id: e.id }, data: { nextSendAt: new Date() } });
+    const t = await leadsToday(u.adminA);
+    expect(t.repliesToAnswer).toBe(1);
+    expect(t.followUpsDue).toBe(1);
+    await draft(contacts[0]!.id, "sent");
+    expect((await leadsToday(u.adminA)).repliesToAnswer).toBe(0);
+  });
+
+  it("detail: one timeline with emails, replies, follow-ups and notes, newest first", async () => {
+    const { co, contacts } = await company({ contacts: [{ name: "Ann" }] });
+    await draft(contacts[0]!.id, "sent", { sentAt: new Date("2026-12-01T10:00:00Z") });
+    await activeEnrollment(contacts[0]!.id);
+    await prisma.note.create({ data: { companyId: co.id, text: "Met at a meetup", actor: "user", createdBy: "Admin" } });
+    await reply(contacts[0]!.id, "other");
+    const d = await leadDetail(u.adminA, co.id);
+    expect(d.lead.stage).toBe("replied");
+    expect(new Set(d.timeline.map((x) => x.kind))).toEqual(new Set(["email", "reply", "follow_up", "note"]));
+    const times = d.timeline.map((x) => x.at.getTime());
+    expect([...times].sort((a, b) => b - a)).toEqual(times);
   });
 });

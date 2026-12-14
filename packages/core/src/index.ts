@@ -12,6 +12,7 @@ export * from "./services/deal-flow";
 export * from "./services/followups";
 export * from "./services/contacts";
 export * from "./services/leads";
+export * from "./services/lead-actions";
 export * from "./services/deals";
 export * from "./services/work";
 export * from "./services/stats";
