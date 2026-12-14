@@ -230,3 +230,11 @@ export const mailboxInput = z.object({
   active: z.boolean().default(true),
 });
 export const mailboxUpdate = mailboxInput.partial();
+
+/** limit/offset for list endpoints; every list returns { items, total, limit, offset } */
+export const pageInput = z.object({
+  limit: z.coerce.number().int().min(1).max(500).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+export type PageInput = z.input<typeof pageInput>;
+export type Page<T> = { items: T[]; total: number; limit: number; offset: number };

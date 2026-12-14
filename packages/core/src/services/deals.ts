@@ -3,7 +3,7 @@ import { prisma } from "../db";
 import { type Actor, requireScope } from "../actor";
 import { AppError, notFound } from "../errors";
 import { logActivity } from "../activity";
-import { dealInput, dealUpdate, STAGES } from "../validation";
+import { dealInput, dealUpdate, pageInput, STAGES, type Page, type PageInput } from "../validation";
 import { requestApproval } from "./approvals";
 
 export async function listDeals(actor: Actor, opts: { companyId?: string; stage?: DealStage } = {}) {
@@ -77,6 +77,17 @@ export async function outreachByCompany(companyIds: string[]): Promise<Map<strin
   }
   for (const c of bad) get(c.companyId!).badEmails.push(who(c));
   return out;
+}
+
+export async function listDealsPage(actor: Actor, opts: { companyId?: string; stage?: DealStage } & PageInput = {}) {
+  requireScope(actor, "read");
+  const { limit, offset } = pageInput.parse(opts);
+  const where = { deletedAt: null, company: { deletedAt: null }, companyId: opts.companyId, stage: opts.stage };
+  const [items, total] = await Promise.all([
+    prisma.deal.findMany({ where, orderBy: [{ position: "asc" }, { updatedAt: "desc" }, { id: "asc" }], take: limit, skip: offset, include: { company: { select: { id: true, name: true, domain: true } } } }),
+    prisma.deal.count({ where }),
+  ]);
+  return { items, total, limit, offset } satisfies Page<(typeof items)[number]>;
 }
 
 export async function pipeline(actor: Actor) {

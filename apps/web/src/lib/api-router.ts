@@ -26,6 +26,12 @@ export interface RouteDef {
 const q = (s: URLSearchParams) => Object.fromEntries(s.entries());
 const idList = z.object({ ids: z.array(z.string()).min(1) });
 
+/** limit/offset from the query string (validated again by the service) */
+const page = (query: URLSearchParams) => ({
+  limit: query.get("limit") ? Number(query.get("limit")) : undefined,
+  offset: query.get("offset") ? Number(query.get("offset")) : undefined,
+});
+
 export const routes: RouteDef[] = [
   /* ---------- leads ---------- */
   { method: "GET", path: "/companies", tag: "Companies", scope: "read", summary: "List companies with filters", query: core.leadSearch,
@@ -68,7 +74,8 @@ export const routes: RouteDef[] = [
 
   /* ---------- deals ---------- */
   { method: "GET", path: "/deals", tag: "Deals", scope: "read", summary: "List deals",
-    handler: ({ actor, query }) => core.listDeals(actor, { companyId: query.get("companyId") ?? undefined, stage: (query.get("stage") as core.DealStage) ?? undefined }) },
+    query: core.pageInput.extend({ companyId: z.string().optional(), stage: z.enum(core.STAGES).optional() }),
+    handler: ({ actor, query }) => core.listDealsPage(actor, { companyId: query.get("companyId") ?? undefined, stage: (query.get("stage") as core.DealStage) || undefined, ...page(query) }) },
   { method: "GET", path: "/pipeline", tag: "Deals", scope: "read", summary: "Deals grouped by stage",
     handler: ({ actor }) => core.pipeline(actor) },
   { method: "POST", path: "/deals", tag: "Deals", scope: "write", summary: "Create a deal", body: core.dealInput,
@@ -88,7 +95,8 @@ export const routes: RouteDef[] = [
 
   /* ---------- tasks & notes ---------- */
   { method: "GET", path: "/tasks", tag: "Tasks", scope: "read", summary: "List tasks",
-    handler: ({ actor, query }) => core.listTasks(actor, { done: query.has("done") ? query.get("done") === "true" : undefined }) },
+    query: core.pageInput.extend({ done: z.enum(["true", "false"]).optional() }),
+    handler: ({ actor, query }) => core.listTasksPage(actor, { done: query.has("done") ? query.get("done") === "true" : undefined, ...page(query) }) },
   { method: "POST", path: "/tasks", tag: "Tasks", scope: "write", summary: "Create a task on a contact, deal or company", body: core.taskInput,
     handler: ({ actor, body }) => core.createTask(actor, body) },
   { method: "PATCH", path: "/tasks/{id}", tag: "Tasks", scope: "write", summary: "Update or complete a task",
@@ -127,9 +135,10 @@ export const routes: RouteDef[] = [
     handler: ({ actor, params }) => core.deleteTemplate(actor, params.id!) },
 
   /* ---------- emails ---------- */
-  { method: "GET", path: "/emails", tag: "Email", scope: "read", summary: "List email drafts (non-admins see their own)",
+  { method: "GET", path: "/emails", tag: "Email", scope: "read", summary: "List email drafts (non-admins see their own). Paged: limit, offset; returns { items, total, limit, offset }",
+    query: core.pageInput.extend({ status: z.string().optional(), mine: z.enum(["true", "false"]).optional(), contactId: z.string().optional() }),
     handler: ({ actor, query }) =>
-      core.listDrafts(actor, { status: (query.get("status") as core.DraftStatus) || undefined, mine: query.get("mine") === "true", contactId: query.get("contactId") || undefined }) },
+      core.listDraftsPage(actor, { status: (query.get("status") as core.DraftStatus) || undefined, mine: query.get("mine") === "true", contactId: query.get("contactId") || undefined, ...page(query) }) },
   { method: "POST", path: "/emails", tag: "Email", scope: "write", summary: "Create a draft", body: core.draftInput,
     handler: ({ actor, body }) => core.createDraft(actor, body) },
   { method: "POST", path: "/emails/preview", tag: "Email", scope: "read", summary: "Render unsaved content against a contact and run checks",
@@ -226,7 +235,8 @@ export const routes: RouteDef[] = [
 
   /* ---------- approvals ---------- */
   { method: "GET", path: "/approvals", tag: "Approvals", scope: "read", summary: "List approval requests",
-    handler: ({ actor, query }) => core.listApprovals(actor, (query.get("status") as "pending" | "approved" | "rejected") || "pending") },
+    query: core.pageInput.extend({ status: z.enum(["pending", "approved", "rejected"]).optional() }),
+    handler: ({ actor, query }) => core.listApprovalsPage(actor, (query.get("status") as "pending" | "approved" | "rejected") || "pending", page(query)) },
   { method: "GET", path: "/approvals/{id}", tag: "Approvals", scope: "read", summary: "Approval status",
     handler: ({ actor, params }) => core.getApprovalStatus(actor, params.id!) },
   { method: "POST", path: "/approvals/{id}/decide", tag: "Approvals", scope: "send", adminOnly: true, summary: "Approve or reject a request",

@@ -35,7 +35,7 @@ export async function listCompanies(actor: Actor, params: LeadSearch) {
   const [items, total] = await Promise.all([
     prisma.company.findMany({
       where,
-      orderBy: [{ fitScore: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
+      orderBy: [{ fitScore: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }],
       take: p.limit,
       skip: p.offset,
       include: {

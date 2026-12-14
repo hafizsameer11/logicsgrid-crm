@@ -228,7 +228,7 @@ export async function listInbox(actor: Actor, input: unknown = {}) {
     prisma.message.count({ where }),
     prisma.message.findMany({
       where,
-      orderBy: { sentAt: "desc" },
+      orderBy: [{ sentAt: "desc" }, { id: "desc" }],
       take: q.limit,
       skip: q.offset,
       include: { contact: { include: { company: true } }, mailbox: { select: { address: true } } },

@@ -3,6 +3,7 @@ import { prisma } from "../db";
 import { type Actor, requireAdmin, requireScope } from "../actor";
 import { AppError, notFound } from "../errors";
 import { logActivity } from "../activity";
+import { pageInput, type Page, type PageInput } from "../validation";
 import { softDeleteCompanies } from "./companies";
 import { softDeleteContacts } from "./contacts";
 import { softDeleteDeals } from "./deals";
@@ -29,11 +30,26 @@ export async function requestApproval(actor: Actor, action: ApprovalAction, payl
   });
 }
 
-export async function listApprovals(actor: Actor, status: ApprovalStatus | undefined = "pending") {
-  requireScope(actor, "read");
+function approvalWhere(actor: Actor, status: ApprovalStatus | undefined) {
   const where: Prisma.ApprovalWhereInput = { status };
   if (actor.role !== "admin") Object.assign(where, { requestedBy: actor.type, requesterId: actor.id });
-  return prisma.approval.findMany({ where, orderBy: { createdAt: "desc" }, take: 500 });
+  return where;
+}
+
+export async function listApprovals(actor: Actor, status: ApprovalStatus | undefined = "pending") {
+  requireScope(actor, "read");
+  return prisma.approval.findMany({ where: approvalWhere(actor, status), orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 500 });
+}
+
+export async function listApprovalsPage(actor: Actor, status: ApprovalStatus | undefined = "pending", page: PageInput = {}) {
+  requireScope(actor, "read");
+  const { limit, offset } = pageInput.parse(page);
+  const where = approvalWhere(actor, status);
+  const [items, total] = await Promise.all([
+    prisma.approval.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: limit, skip: offset }),
+    prisma.approval.count({ where }),
+  ]);
+  return { items, total, limit, offset } satisfies Page<(typeof items)[number]>;
 }
 
 export async function getApprovalStatus(actor: Actor, id: string) {

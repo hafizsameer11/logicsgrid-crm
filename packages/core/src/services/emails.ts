@@ -5,7 +5,7 @@ import { prisma, type Tx } from "../db";
 import { type Actor, requireAdmin, requireScope } from "../actor";
 import { AppError, notFound } from "../errors";
 import { logActivity } from "../activity";
-import { draftInput, draftUpdate } from "../validation";
+import { draftInput, draftUpdate, pageInput, type Page, type PageInput } from "../validation";
 import { renderEmail, htmlToText } from "../email/render";
 import { checkLinksReachable, hasErrors, runStaticChecks, type Check } from "../email/checks";
 import { buildMime, sendViaSmtp } from "../email/mailer";
@@ -164,20 +164,34 @@ export async function createDraft(actor: Actor, input: unknown) {
   });
 }
 
-export async function listDrafts(actor: Actor, opts: { status?: DraftStatus; mine?: boolean; contactId?: string } = {}) {
-  requireScope(actor, "read");
+type DraftListOpts = { status?: DraftStatus; mine?: boolean; contactId?: string };
+
+function draftListWhere(actor: Actor, opts: DraftListOpts) {
   const where: Prisma.EmailDraftWhereInput = { deletedAt: null, status: opts.status, contactId: opts.contactId };
   // members and Claude only see their own drafts
   if (opts.mine || actor.role !== "admin") Object.assign(where, { authorType: actor.type, authorId: actor.id });
-  return prisma.emailDraft.findMany({
-    where,
-    orderBy: { updatedAt: "desc" },
-    take: 500,
-    include: {
-      contact: { select: { id: true, firstName: true, lastName: true, email: true, company: { select: { name: true } } } },
-      mailbox: { select: { address: true } },
-    },
-  });
+  return where;
+}
+const draftListInclude = {
+  contact: { select: { id: true, firstName: true, lastName: true, email: true, company: { select: { name: true } } } },
+  mailbox: { select: { address: true } },
+} satisfies Prisma.EmailDraftInclude;
+
+export async function listDrafts(actor: Actor, opts: DraftListOpts = {}) {
+  requireScope(actor, "read");
+  return prisma.emailDraft.findMany({ where: draftListWhere(actor, opts), orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: 500, include: draftListInclude });
+}
+
+/** One page of drafts. The id tie-break keeps pages stable when many rows share an updatedAt. */
+export async function listDraftsPage(actor: Actor, opts: DraftListOpts & PageInput = {}) {
+  requireScope(actor, "read");
+  const { limit, offset } = pageInput.parse(opts);
+  const where = draftListWhere(actor, opts);
+  const [items, total] = await Promise.all([
+    prisma.emailDraft.findMany({ where, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: limit, skip: offset, include: draftListInclude }),
+    prisma.emailDraft.count({ where }),
+  ]);
+  return { items, total, limit, offset } satisfies Page<(typeof items)[number]>;
 }
 
 export async function getDraft(actor: Actor, id: string) {

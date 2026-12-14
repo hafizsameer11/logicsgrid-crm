@@ -2,7 +2,15 @@ import { prisma } from "../db";
 import { type Actor, requireScope } from "../actor";
 import { notFound } from "../errors";
 import { logActivity } from "../activity";
-import { noteInput, taskInput } from "../validation";
+import { noteInput, pageInput, taskInput, type Page, type PageInput } from "../validation";
+
+const taskWhere = (opts: { done?: boolean; dueBefore?: Date }) => ({ deletedAt: null, done: opts.done, dueAt: opts.dueBefore ? { lte: opts.dueBefore } : undefined });
+
+export async function listTasksPage(actor: Actor, opts: { done?: boolean } & PageInput = {}) {
+  const { limit, offset } = pageInput.parse(opts);
+  const [items, total] = await Promise.all([listTasks(actor, { done: opts.done, limit, offset }), prisma.task.count({ where: taskWhere(opts) })]);
+  return { items, total, limit, offset } satisfies Page<(typeof items)[number]>;
+}
 
 async function assertTargets(t: { contactId?: string | null; dealId?: string | null; companyId?: string | null }) {
   if (t.contactId && !(await prisma.contact.findFirst({ where: { id: t.contactId, deletedAt: null } }))) notFound("Contact");
@@ -67,12 +75,13 @@ export async function deleteTask(actor: Actor, id: string) {
   });
 }
 
-export async function listTasks(actor: Actor, opts: { done?: boolean; dueBefore?: Date } = {}) {
+export async function listTasks(actor: Actor, opts: { done?: boolean; dueBefore?: Date; limit?: number; offset?: number } = {}) {
   requireScope(actor, "read");
   return prisma.task.findMany({
-    where: { deletedAt: null, done: opts.done, dueAt: opts.dueBefore ? { lte: opts.dueBefore } : undefined },
-    orderBy: [{ done: "asc" }, { dueAt: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
-    take: 500,
+    where: taskWhere(opts),
+    orderBy: [{ done: "asc" }, { dueAt: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }],
+    take: opts.limit ?? 500,
+    skip: opts.offset ?? 0,
     include: {
       contact: { select: { id: true, firstName: true, lastName: true, email: true } },
       deal: { select: { id: true, title: true } },

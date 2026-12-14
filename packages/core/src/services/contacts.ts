@@ -37,7 +37,7 @@ export async function listContacts(actor: Actor, params: LeadSearch) {
   const [items, total] = await Promise.all([
     prisma.contact.findMany({
       where,
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: p.limit,
       skip: p.offset,
       include: { company: { select: { id: true, name: true, domain: true, segment: true, country: true, fitScore: true } } },
