@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Building2, CalendarClock, CheckSquare, FileText, Inbox, KanbanSquare, LayoutGrid, ListOrdered, LogOut, Mail, Settings, ShieldCheck, Upload, Users } from "lucide-react";
+import { Activity, Building2, Crosshair, CalendarClock, CheckSquare, FileText, Inbox, KanbanSquare, LayoutGrid, ListOrdered, LogOut, Mail, Settings, ShieldCheck, Upload, Users } from "lucide-react";
 import { cn } from "@/components/ui";
 import { LogoMark } from "@/components/logo";
 import { api } from "@/lib/client";
@@ -9,6 +9,7 @@ import { api } from "@/lib/client";
 type Item = { href: string; label: string; icon: typeof Mail; admin?: boolean; count?: "pending" | "unread" };
 const GROUPS: { label: string | null; items: Item[] }[] = [
   { label: null, items: [
+    { href: "/leads", label: "Leads", icon: Crosshair },
     { href: "/", label: "Overview", icon: LayoutGrid },
     { href: "/inbox", label: "Inbox", icon: Inbox, count: "unread" },
   ] },

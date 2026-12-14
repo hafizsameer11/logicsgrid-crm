@@ -277,7 +277,7 @@ describe("bulk actions", () => {
   it("exports CSV with quoting", async () => {
     const { co } = await company({ name: 'Quote "Me", Ltd', contacts: [{ name: "Ann" }] });
     const r = await leadBulk(u.adminA, { action: "export", companyIds: [co.id] });
-    if (!("csv" in r)) throw new Error("no csv");
+    if (!("csv" in r) || !r.csv) throw new Error("no csv");
     const [head, line] = r.csv.split("\n");
     expect(head!.startsWith("company,domain,segment")).toBe(true);
     expect(line!.startsWith('"Quote ""Me"", Ltd",')).toBe(true);

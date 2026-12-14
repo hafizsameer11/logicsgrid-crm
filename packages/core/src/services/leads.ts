@@ -582,3 +582,15 @@ export async function getLeadRow(actor: Actor, companyId: string) {
   if (!rows[0]) throw new AppError("not_found", "Company not found");
   return toLead(rows[0]);
 }
+
+/** Values for the Leads filters: countries, sources and the most used tags. */
+export async function leadFacets(actor: Actor) {
+  requireScope(actor, "read");
+  const [countries, sources, tags] = await Promise.all([
+    prisma.$queryRaw<{ v: string; n: bigint }[]>`SELECT country AS v, count(*) AS n FROM companies WHERE deleted_at IS NULL AND country IS NOT NULL GROUP BY 1 ORDER BY 2 DESC`,
+    prisma.$queryRaw<{ v: string; n: bigint }[]>`SELECT source AS v, count(*) AS n FROM companies WHERE deleted_at IS NULL AND source IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 50`,
+    prisma.$queryRaw<{ v: string; n: bigint }[]>`SELECT t AS v, count(*) AS n FROM companies, unnest(tags) t WHERE deleted_at IS NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 80`,
+  ]);
+  const out = (r: { v: string; n: bigint }[]) => r.map((x) => ({ value: x.v, count: Number(x.n) }));
+  return { countries: out(countries), sources: out(sources), tags: out(tags) };
+}
