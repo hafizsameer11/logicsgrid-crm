@@ -65,12 +65,16 @@ export async function followUpSequenceId(): Promise<string> {
  * with this email as step 1. The next step is timed from when this email actually sends. Returns why not
  * when it can't (already in a sequence, company already in one, a reply, part of a sequence already).
  */
-export async function attachFollowUps(actor: Actor, draftId: string, sequenceId?: string | null): Promise<{ added: boolean; reason?: string; sequenceId?: string }> {
+export async function attachFollowUps(actor: Actor, draftId: string, sequenceId?: string | null): Promise<{ added: boolean; reason?: string; sequenceId?: string; nextSendAt?: Date | null }> {
   requireAdmin(actor, "add follow-ups");
   const d = await prisma.emailDraft.findUnique({ where: { id: draftId }, include: { contact: true } });
   if (!d) throw new AppError("not_found", "Email not found");
   if (d.enrollmentId) return { added: false, reason: "this email is already part of a sequence" };
   if (d.inReplyToId && !d.isCold) return { added: false, reason: "replies don't get follow-ups" };
+  if (d.deletedAt) return { added: false, reason: "this email was deleted" };
+  const sent = d.status === "sent";
+  if (sent && (!d.sentAt || !d.messageId)) return { added: false, reason: "this email has no sent record to thread on" };
+  if (!sent && ["failed", "rejected"].includes(d.status)) return { added: false, reason: `this email is ${d.status}` };
   const seqId = sequenceId || (await followUpSequenceId());
   const seq = await prisma.sequence.findFirst({ where: { id: seqId, deletedAt: null }, include: { steps: { orderBy: { stepNo: "asc" } } } });
   if (!seq || seq.steps.length < 2) return { added: false, reason: "the follow-up sequence has no follow-up steps" };
@@ -87,12 +91,32 @@ export async function attachFollowUps(actor: Actor, draftId: string, sequenceId?
       });
       if (running) return { added: false, reason: `company already in a sequence (${running.contact.firstName ?? running.contact.email}, "${running.sequence.name}")` };
     }
+    if (sent) {
+      // started after the fact: if they've written back since, a follow-up would talk over their reply
+      const replied = await tx.message.findFirst({ where: { contactId: c.id, direction: "inbound", isBounce: false, createdAt: { gt: d.sentAt! } }, select: { id: true } });
+      if (replied) return { added: false, reason: "they already replied to this email" };
+    }
+    // for an email already sent, step 2 is timed from its real send date and threads on its Message-ID
+    // (generateDueSteps replies to step 1's message); otherwise the clock starts when it sends
+    const next = seq.steps[1]!;
     const e = await tx.enrollment.create({
-      data: { contactId: c.id, sequenceId: seq.id, mailboxId: d.mailboxId, currentStep: 1, status: "active", nextSendAt: null, enrolledBy: actor.name },
+      data: sent
+        ? { contactId: c.id, sequenceId: seq.id, mailboxId: d.mailboxId, currentStep: next.stepNo, status: "active", nextSendAt: new Date(d.sentAt!.getTime() + next.delayDays * 86_400_000), enrolledBy: actor.name }
+        : { contactId: c.id, sequenceId: seq.id, mailboxId: d.mailboxId, currentStep: 1, status: "active", nextSendAt: null, enrolledBy: actor.name },
     });
     await tx.emailDraft.update({ where: { id: d.id }, data: { enrollmentId: e.id, stepNo: 1 } });
     const later = seq.steps.slice(1).reduce<number[]>((acc, s) => [...acc, (acc.at(-1) ?? 0) + s.delayDays], []);
-    await logActivity(tx, actor, "enroll", "sequence", seq.id, null, { contactId: c.id, via: "approval", draftId: d.id, followUpDays: later });
-    return { added: true, sequenceId: seq.id };
+    await logActivity(tx, actor, "enroll", "sequence", seq.id, null, { contactId: c.id, via: sent ? "sent email" : "approval", draftId: d.id, followUpDays: later, firstDue: e.nextSendAt });
+    return { added: true, sequenceId: seq.id, nextSendAt: e.nextSendAt };
   });
+}
+
+/** "Start follow-ups" on an email that has already gone out: same sequence, timed from its send date, threaded on it. */
+export async function startFollowUps(actor: Actor, draftId: string, sequenceId?: string | null) {
+  const d = await prisma.emailDraft.findUnique({ where: { id: draftId }, select: { status: true } });
+  if (!d) throw new AppError("not_found", "Email not found");
+  if (d.status !== "sent") throw new AppError("rule_violation", "Only an email that has been sent can start follow-ups this way; approve a draft with follow-ups on instead");
+  const r = await attachFollowUps(actor, draftId, sequenceId);
+  if (!r.added) throw new AppError("rule_violation", `Follow-ups not started: ${r.reason}`);
+  return r;
 }

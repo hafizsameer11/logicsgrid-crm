@@ -248,6 +248,10 @@ export const routes: RouteDef[] = [
       if (!user) throw new core.AppError("forbidden", "Sign in to the web app to send tests");
       return core.sendTestToSelf(actor, params.id!, user.email, { prefix: (body as { prefix?: boolean } | undefined)?.prefix });
     } },
+  { method: "POST", path: "/emails/{id}/follow-ups", tag: "Sequences", scope: "write", adminOnly: true,
+    summary: "Start follow-ups on an email that was already sent: the follow-up sequence, timed from its send date and threaded on its Message-ID",
+    body: z.object({ sequenceId: z.string().nullish() }).optional(),
+    handler: ({ actor, params, body }) => core.startFollowUps(actor, params.id!, (body as { sequenceId?: string | null } | undefined)?.sequenceId) },
   { method: "GET", path: "/emails/{id}/diff", tag: "Email", scope: "read", summary: "Diff against the source template",
     handler: ({ actor, params }) => core.diffAgainstTemplate(actor, params.id!) },
   { method: "GET", path: "/emails/{id}/checks", tag: "Email", scope: "read", summary: "Render and run pre-send checks for a saved draft",

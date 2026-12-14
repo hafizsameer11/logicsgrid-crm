@@ -25,7 +25,7 @@ export interface WorkspaceProps {
   replyTo?: { id: string; subject: string; mailboxId: string | null; from: string | null; text: string | null } | null;
   draft: null | {
     id: string; subject: string; bodyHtml: string; mode: "rich" | "plain"; isCold: boolean; mailboxId: string | null; templateId: string | null;
-    status: string; authorType: string; authorName: string; rejectionComment: string | null; scheduledAt: string | null; isMine: boolean; versions: Version[];
+    status: string; authorType: string; authorName: string; rejectionComment: string | null; scheduledAt: string | null; sentAt?: string | null; isMine: boolean; versions: Version[];
     /** a first cold email: approving it can queue follow-ups */
     firstColdEmail?: boolean;
   };
@@ -186,10 +186,26 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
             <DraftStatusBadge status={status} />
             <span className="text-zinc-700">
               {status === "scheduled" && draft?.scheduledAt ? <>Goes out {fmtDate(draft.scheduledAt, true)} (your time). The worker sends it when due, after re-checking unsubscribes and caps.</> : null}
-              {status === "sent" ? <>Sent{draft?.scheduledAt ? ` ${fmtDate(draft.scheduledAt, true)}` : ""}.</> : null}
+              {status === "sent" ? <>Sent{draft?.sentAt ?? draft?.scheduledAt ? ` ${fmtDate((draft?.sentAt ?? draft?.scheduledAt)!, true)}` : ""}.</> : null}
               {status === "failed" ? <>Couldn&apos;t send. See the Schedule page to retry.</> : null}
               {status === "pending_approval" ? <>An admin will review it{draft?.scheduledAt ? `; preferred time ${fmtDate(draft.scheduledAt, true)}` : ""}.</> : null}
             </span>
+            {isAdmin && status === "sent" && draft?.firstColdEmail ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="ml-auto"
+                title="Queue the follow-ups (day 3 and day 7 by default) after this email, timed from when it was sent and threaded under it. They stop on any reply or bounce, and each waits for approval."
+                loading={busy === "followups"}
+                onClick={() => act("followups", async () => {
+                  const r = await api<{ nextSendAt?: string | null }>(`/emails/${draft!.id}/follow-ups`, { method: "POST" });
+                  setNotice(`Follow-ups started. The first is due ${r.nextSendAt ? fmtDate(r.nextSendAt, true) : "soon"} and will be written for approval 24 hours before.`);
+                  router.refresh();
+                })}
+              >
+                Start follow-ups
+              </Button>
+            ) : null}
             {isAdmin && (status === "scheduled" || status === "failed") ? (
               <span className="ml-auto flex gap-1">
                 <Button size="sm" variant="outline" onClick={() => { setPickId(draft!.id); setRescheduleOpen(true); }}>Reschedule…</Button>
