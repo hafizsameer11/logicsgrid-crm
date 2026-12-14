@@ -48,6 +48,27 @@ If you get locked out, run `pnpm create-admin`. It creates or resets an admin ac
 
 To see the phase 2 screens with data, `cd packages/core && npx tsx scripts/demo-phase2.ts` adds a demo sequence, a few scheduled emails and three fake replies. It sends nothing.
 
+## Leads workspace
+
+`/leads` (top of the sidebar) answers "who should I email next, and where is each lead". Each company's stage is
+worked out from its contacts, drafts, replies and follow-ups in one SQL query (`packages/core/src/services/leads.ts`);
+nothing is stored, so it can't drift. First match wins:
+
+excluded (competitor, status not active, or tagged `exclude`) → do not contact (every emailed address unsubscribed,
+invalid or bounced) → interested → replied (out-of-office and bounces don't count) → in sequence (sent, follow-ups
+running) → emailed → queued → awaiting approval → drafted → ready (best contact has a verified email) → ready
+(catch-all) (best email unverified or risky) → needs contact. Bounced and not-interested are flags on the row.
+The best contact is a decision maker first, then the best email status.
+
+Category tabs come from `segment` and tags (Apollo batches appear from `apollo-YYYY-MM` tags). Bulk actions: create
+drafts from a template ({{firstName}}, {{company}}, {{customLine}} filled; rows it can't write to are skipped and
+counted by reason), submit for approval, tag, exclude with a reason (cancels unsent email), set fit score, export CSV.
+Saved views live in the `saved_views` table. API: `GET /api/v1/leads`, `/leads/counts`, `/leads/today`, `/leads/{id}`,
+`POST /leads/bulk`; MCP: `list_leads`, `lead_stage_counts`, `bulk_create_drafts`.
+
+Raw SQL in core uses the small builder in `packages/core/src/sql.ts`, not `Prisma.sql`: under Next.js a second copy
+of Prisma's Sql class gets loaded and nested fragments are then sent as parameters.
+
 ## Scheduling and sending
 
 Nothing goes out unless an admin approved it. When an email is approved it gets a send time from these rules, checked in this order:
@@ -116,6 +137,9 @@ Tools: `search_leads`, `get_company`, `get_contact`, `create_lead`, `update_lead
 - **One running sequence per company.** Enrolling a second person at a company that already has someone in an active or paused sequence is skipped with the reason.
 - **Follow-ups on approval.** Approving a first cold email can queue follow-ups on day 3 and day 7 (on by default; Settings → Email verification and tests). They thread under the first email, are written 24 hours before they're due and wait for approval, and stop on any reply, bounce or unsubscribe. Edit the wording in Sequences → "Follow-ups after a first email".
 - **One-click scheduling.** "Next weekday, 9am their time", "Tomorrow morning", a weekdays-only switch, and bulk approve that spreads a batch over chosen days. On the Schedule page, drag an email to another day.
+- **Start follow-ups on a sent email.** A sent first cold email has a "Start follow-ups" button: the same follow-up sequence, timed from its real send date and threaded on its Message-ID. Refused if they've already replied.
+- **Spread across weekdays.** Approve selected now defaults to filling each weekday up to the mailbox's daily limit (warm-up included), and shows every email's send time before you confirm.
+- **Replies from colleagues.** A reply from an address that isn't a contact, at a known company's domain, is kept against the company (it stops that company's follow-ups and moves the deal), and the thread offers "Link to contact".
 - **Pipeline moves on its own.** First email sent: New/Researched → Contacted. Reply: → Replied. "Not interested" or unsubscribe: → Lost with the reason. Research marked done: New → Researched. An hourly pass catches up deals whose mail didn't move them, but never undoes a move you made by hand. Cards show the last email, the next one due, and bounced addresses.
 - **Styled emails.** Drafts with their own styling open in an HTML view so the visual editor can't strip them, and CSS written in a `<style>` block is copied onto each element when sending, because Gmail and Outlook drop `<style>` blocks.
 - **Send now (internal tests).** In the schedule picker, "Send now" ignores business hours, the daily cap and spacing. The mailbox must still be active and not paused.
