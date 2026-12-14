@@ -199,6 +199,7 @@ model Company {
   deals    Deal[]
   notes    Note[]
   tasks    Task[]
+  messages Message[]
 
   @@index([segment])
   @@index([country])
@@ -480,6 +481,7 @@ model EmailDraft {
   versions EmailVersion[]
 
   @@index([status])
+  @@index([contactId])
   @@index([status, scheduledAt])
   @@index([mailboxId, scheduledAt])
   @@map("email_drafts")
@@ -528,8 +530,12 @@ model Message {
   createdAt       DateTime         @default(now()) @map("created_at")
 
   replyDrafts EmailDraft[] @relation("DraftReply")
+  /// a reply from someone at a known company who isn't a contact yet (e.g. a colleague); cleared when linked
+  companyId       String?          @map("company_id")
+  company         Company?         @relation(fields: [companyId], references: [id])
 
   @@index([contactId])
+  @@index([companyId])
   @@index([threadId])
   @@index([direction, createdAt])
   @@map("messages")
@@ -578,4 +584,17 @@ model Setting {
   value String
 
   @@map("settings")
+}
+
+/// A named filter combination on the Leads page, e.g. "UK design, verified, fit >= 80".
+model SavedView {
+  id        String   @id @default(cuid())
+  name      String
+  /// the Leads query: category, stage, country, size, fitMin, ...
+  filters   Json     @default("{}")
+  createdBy String   @map("created_by")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("saved_views")
 }

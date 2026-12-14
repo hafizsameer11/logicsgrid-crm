@@ -4,7 +4,7 @@ import { updateSettings } from "../src/services/settings";
 import bcrypt from "bcryptjs";
 
 export async function reset() {
-  const tables = ["email_versions", "email_drafts", "messages", "approvals", "activity_log", "notes", "tasks", "deals", "contacts", "companies", "template_versions", "templates", "mailboxes", "api_keys", "sessions", "users", "settings", "enrollments", "sequence_steps", "sequences", "oauth_tokens", "oauth_codes", "oauth_clients"];
+  const tables = ["email_versions", "email_drafts", "messages", "approvals", "activity_log", "notes", "tasks", "deals", "contacts", "companies", "template_versions", "templates", "mailboxes", "api_keys", "sessions", "users", "settings", "enrollments", "sequence_steps", "sequences", "oauth_tokens", "oauth_codes", "oauth_clients", "saved_views"];
   await prisma.$executeRawUnsafe(`TRUNCATE ${tables.map((t) => `"${t}"`).join(", ")} CASCADE`);
 }
 
