@@ -6,6 +6,7 @@ import { AlertTriangle, CheckCircle2, Monitor, Smartphone, XCircle } from "lucid
 import { Badge, Button, Card, CardHeader, Dialog, ErrorText, Field, Input, Select, Textarea, cn } from "@/components/ui";
 import { DraftStatusBadge, contactName } from "@/components/shared";
 import { RichEditor, hasCustomHtml, STRIP_WARNING, type RichEditorHandle } from "@/components/rich-editor";
+import { editorViewFor } from "@crm/core/email/html-mode";
 import { SchedulePicker } from "@/components/schedule-picker";
 import { api, errMsg, fmtDate } from "@/lib/client";
 
@@ -74,7 +75,7 @@ export function EmailWorkspace({ me, contact, mailboxes, templates, mergeFields,
   const [body, setBody] = useState(draft?.bodyHtml ?? "");
   const [mode, setMode] = useState<"rich" | "plain">(draft?.mode ?? "plain");
   // styled HTML (buttons, colours, tables) is edited as source: the visual editor would strip it
-  const [htmlView, setHtmlView] = useState(() => (draft?.mode ?? "plain") === "rich" && hasCustomHtml(draft?.bodyHtml ?? ""));
+  const [htmlView, setHtmlView] = useState(() => editorViewFor(draft?.mode ?? "plain", draft?.bodyHtml ?? "") === "html");
   const [isCold, setIsCold] = useState(draft?.isCold ?? !replyTo);
   const [mailboxId, setMailboxId] = useState(draft?.mailboxId ?? replyTo?.mailboxId ?? mailboxes[0]?.id ?? "");
   const [templateId, setTemplateId] = useState<string | null>(draft?.templateId ?? null);
