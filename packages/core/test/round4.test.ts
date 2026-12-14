@@ -3,7 +3,7 @@ import { prisma } from "../src/db";
 import { reset, makeUsers } from "./helpers";
 import { createLead } from "../src/services/leads";
 import { updateCompany } from "../src/services/companies";
-import { approveDraft, bulkApprove, createDraft } from "../src/services/emails";
+import { approveDraft, bulkApprove, createDraft, previewBulkApprove } from "../src/services/emails";
 import { createMailbox } from "../src/services/mailboxes";
 import { dispatchDue } from "../src/services/sending";
 import { setSender } from "../src/email/mailer";
@@ -118,7 +118,7 @@ describe("follow-ups queued on approval", () => {
     const r = await lead("Spark", "Cesar");
     const d = await createDraft(u.adminA, { contactId: r.contact!.id, subject: "Dev capacity", bodyHtml: "<p>Hi</p>" });
     const a = await approveDraft(u.adminA, d.id);
-    expect(a.followUps).toEqual({ added: true, sequenceId: expect.any(String) });
+    expect(a.followUps).toMatchObject({ added: true, sequenceId: expect.any(String), nextSendAt: null });
     const seq = await prisma.sequence.findFirstOrThrow({ include: { steps: { orderBy: { stepNo: "asc" } } } });
     expect(seq.steps.map((s) => s.delayDays)).toEqual([0, 3, 4]);
 
@@ -189,5 +189,25 @@ describe("one-click scheduling", () => {
     expect(res.every((x) => x.ok)).toBe(true);
     const perDay = res.map((x) => x.scheduledAt!.toISOString().slice(0, 10));
     expect(perDay).toEqual(["2027-01-04", "2027-01-04", "2027-01-05", "2027-01-05", "2027-01-06", "2027-01-06"]);
+  });
+
+  it("auto spread fills each weekday up to the daily limit, and the preview matches what approval does", async () => {
+    await mailbox({ dailyCap: 2 });
+    const ids: string[] = [];
+    for (const [i, n] of ["Aa", "Bb", "Cc", "Dd", "Ee"].entries()) {
+      const r = await lead(`Sp${i}`, n);
+      ids.push((await createDraft(u.adminA, { contactId: r.contact!.id, subject: "x", bodyHtml: "<p>x</p>" })).id);
+    }
+    const preview = await previewBulkApprove(u.adminA, ids, { spread: "weekdays" });
+    expect(preview.every((x) => !x.error)).toBe(true);
+    const days = preview.map((x) => x.at!.toISOString().slice(0, 10));
+    // two a day, weekdays only
+    const counts = Object.values(days.reduce<Record<string, number>>((a, d) => ({ ...a, [d]: (a[d] ?? 0) + 1 }), {}));
+    expect(counts).toEqual([2, 2, 1]);
+    for (const x of preview) expect([0, 6]).not.toContain(x.at!.getUTCDay());
+    expect(await prisma.emailDraft.count({ where: { status: "scheduled" } })).toBe(0); // nothing saved
+
+    const res = await bulkApprove(u.adminA, ids, { spread: "weekdays", followUps: false });
+    expect(res.map((x) => x.scheduledAt!.toISOString())).toEqual(preview.map((x) => x.at!.toISOString()));
   });
 });

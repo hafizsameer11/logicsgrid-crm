@@ -380,26 +380,65 @@ export type BulkApproveOptions = ApproveOptions & {
    * over-full day spills into the next allowed time.
    */
   spreadDays?: string[];
+  /**
+   * "weekdays": fill each weekday up to the mailbox's daily limit (with warm-up), starting next weekday
+   * morning in each recipient's zone, then spill into the following weekday.
+   */
+  spread?: "weekdays" | null;
 };
+
+/** The scheduling choice for email i of n in a batch. */
+function batchOptions(i: number, n: number, opts: BulkApproveOptions): ApproveOptions {
+  const { spreadDays, spread, ...base } = opts;
+  const days = (spreadDays ?? []).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)).sort();
+  if (spread === "weekdays") return { ...base, mode: "slot", preset: "next_weekday_morning", weekdaysOnly: true, at: null };
+  if (days.length) return { ...base, preset: null, mode: "slot", at: `${days[Math.floor((i * days.length) / n)]}T09:00`, timezone: "recipient" };
+  return base;
+}
 
 /** Approve many; each is checked on its own and failures are reported, not hidden. */
 export async function bulkApprove(actor: Actor, ids: string[], opts: BulkApproveOptions = {}) {
   requireAdmin(actor, "approve emails");
-  const { spreadDays, ...base } = opts;
-  const days = (spreadDays ?? []).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)).sort();
   const results: { id: string; ok: boolean; error?: string; scheduledAt?: Date | null; followUps?: string | null }[] = [];
   for (const [i, id] of ids.entries()) {
     try {
-      const perEmail: ApproveOptions = days.length
-        ? { ...base, preset: null, mode: "slot", at: `${days[Math.floor((i * days.length) / ids.length)]}T09:00`, timezone: "recipient" }
-        : base;
-      const r = await approveDraft(actor, id, perEmail);
+      const r = await approveDraft(actor, id, batchOptions(i, ids.length, opts));
       results.push({ id, ok: true, scheduledAt: r.scheduledAt, followUps: r.followUps ? (r.followUps.added ? "added" : r.followUps.reason ?? null) : null });
     } catch (e) {
       results.push({ id, ok: false, error: e instanceof Error ? e.message : String(e) });
     }
   }
   return results;
+}
+
+/**
+ * Dry run of bulkApprove: when each email would go out, in order, with nothing saved. Emails earlier in the
+ * batch take their slots first, so caps and spacing show exactly as they will apply. Emails that would fail
+ * checks are listed with the reason.
+ */
+export async function previewBulkApprove(actor: Actor, ids: string[], opts: BulkApproveOptions = {}) {
+  requireAdmin(actor, "approve emails");
+  const taken = new Map<string, Date[]>();
+  const rows: { id: string; to: string | null; company: string | null; mailbox: string | null; at?: Date; recipientLocal?: string; recipientTimezone?: string; mailboxLocal?: string; error?: string }[] = [];
+  for (const [i, id] of ids.entries()) {
+    const d = await prisma.emailDraft.findFirst({ where: { id, deletedAt: null }, include: draftInclude });
+    if (!d) { rows.push({ id, to: null, company: null, mailbox: null, error: "Email not found" }); continue; }
+    const base = { id, to: d.contact.email, company: d.contact.company?.name ?? null, mailbox: d.mailbox?.address ?? null };
+    try {
+      if (!["pending_approval", "draft", "rejected"].includes(d.status)) throw new AppError("rule_violation", `already ${d.status.replace("_", " ")}`);
+      if (d.contact.unsubscribed) throw new AppError("rule_violation", "contact unsubscribed");
+      if (d.contact.emailStatus === "bounced" || d.contact.emailStatus === "invalid") throw new AppError("rule_violation", `email ${d.contact.emailStatus}`);
+      const o = batchOptions(i, ids.length, opts);
+      const input: ScheduleInput = { mode: o.mode ?? "slot", at: o.at ?? null, timezone: o.timezone, preset: o.preset, weekdaysOnly: o.weekdaysOnly };
+      const preferredMinute = d.stepNo && d.enrollmentId ? await stepPreferredMinute(d.enrollmentId, d.stepNo) : null;
+      const plan = await planSend(prisma, d, input, { preferredMinute, extraBusy: taken.get(d.mailboxId!) ?? [] });
+      taken.set(d.mailboxId!, [...(taken.get(d.mailboxId!) ?? []), plan.at]);
+      rows.push({ ...base, at: plan.at, recipientLocal: plan.recipientLocal, recipientTimezone: plan.recipientTimezone, mailboxLocal: plan.mailboxLocal });
+    } catch (e) {
+      rows.push({ ...base, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return rows;
 }
 
 export async function approvalQueue(actor: Actor) {

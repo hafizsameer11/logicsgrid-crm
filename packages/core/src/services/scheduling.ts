@@ -132,7 +132,12 @@ export function presetTime(preset: "next_weekday_morning" | "tomorrow_morning", 
 }
 
 /** Work out when a draft would go out. Throws with the reason and a suggestion if an exact time breaks a rule. */
-export async function planSend(db: Tx | typeof prisma, d: DraftForPlan, input: ScheduleInput, opts: { preferredMinute?: number | null } = {}): Promise<Plan> {
+export async function planSend(
+  db: Tx | typeof prisma,
+  d: DraftForPlan,
+  input: ScheduleInput,
+  opts: { preferredMinute?: number | null; /** times taken by emails planned in the same dry run, not yet saved */ extraBusy?: Date[] } = {},
+): Promise<Plan> {
   const { mode: askedMode, at, timezone, preset, weekdaysOnly } = scheduleInput.parse(input);
   const mode = preset ? "slot" : askedMode;
   if (!d.mailboxId) throw new AppError("rule_violation", "Pick a sending mailbox first");
@@ -150,7 +155,7 @@ export async function planSend(db: Tx | typeof prisma, d: DraftForPlan, input: S
   }
   const zone = !timezone || timezone === "recipient" ? rr.timezone : timezone === "mailbox" ? mr.timezone : timezone;
   const wanted = preset ? presetTime(preset, rr.timezone, rr.start) : resolveAt(at, zone);
-  const busy = await busyTimes(db, mailbox.id, wanted ?? new Date(), d.id);
+  const busy = [...(await busyTimes(db, mailbox.id, wanted ?? new Date(), d.id)), ...(opts.extraBusy ?? [])];
 
   let result: { at: Date; notes: string[] };
   if (mode === "now") {

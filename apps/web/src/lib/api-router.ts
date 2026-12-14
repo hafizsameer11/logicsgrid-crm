@@ -26,6 +26,13 @@ export interface RouteDef {
 const q = (s: URLSearchParams) => Object.fromEntries(s.entries());
 const idList = z.object({ ids: z.array(z.string()).min(1) });
 
+const bulkApproveBody = idList.merge(core.scheduleInput).extend({
+  scheduledAt: z.string().nullish(),
+  followUps: z.boolean().optional(),
+  spreadDays: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(14).optional(),
+  spread: z.enum(["weekdays"]).nullish(),
+});
+
 /** limit/offset from the query string (validated again by the service) */
 const page = (query: URLSearchParams) => ({
   limit: query.get("limit") ? Number(query.get("limit")) : undefined,
@@ -171,12 +178,16 @@ export const routes: RouteDef[] = [
     handler: ({ actor, body }) => core.previewEmail(actor, body as never) },
   { method: "GET", path: "/emails/queue", tag: "Approvals", scope: "read", adminOnly: true, summary: "Emails waiting for approval",
     handler: ({ actor }) => core.approvalQueue(actor) },
-  { method: "POST", path: "/emails/bulk-approve", tag: "Approvals", scope: "send", adminOnly: true, summary: "Approve several emails",
-    body: idList.merge(core.scheduleInput).extend({
-      scheduledAt: z.string().nullish(),
-      followUps: z.boolean().optional(),
-      spreadDays: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(14).optional(),
-    }),
+  { method: "POST", path: "/emails/bulk-approve/preview", tag: "Approvals", scope: "read", adminOnly: true,
+    summary: "When each email in a batch would go out (nothing is saved). Same options as bulk-approve, including spread=weekdays",
+    body: bulkApproveBody,
+    handler: ({ actor, body }) => {
+      const b = body as core.BulkApproveOptions & { ids: string[] };
+      return core.previewBulkApprove(actor, b.ids, { ...b, at: b.at ?? (b.scheduledAt ? String(b.scheduledAt) : null) });
+    } },
+  { method: "POST", path: "/emails/bulk-approve", tag: "Approvals", scope: "send", adminOnly: true,
+    summary: "Approve several emails. spread=weekdays fills each weekday up to the mailbox limit; spreadDays shares them over chosen dates",
+    body: bulkApproveBody,
     handler: ({ actor, body }) => {
       const b = body as core.BulkApproveOptions & { ids: string[] };
       return core.bulkApprove(actor, b.ids, { ...b, at: b.at ?? (b.scheduledAt ? String(b.scheduledAt) : null) });
